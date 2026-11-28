@@ -449,6 +449,7 @@ def instalar_simulador_facturalo(app, solo_loopback=False):
     from fastapi import Request
     from fastapi.responses import JSONResponse, Response
     _emitidos = {}
+    _payloads = {}   # tanda 19e: lo recibido en la emisión, solo para el PDF
 
     def _clave_ok(request):
         if solo_loopback and ((request.client.host if request.client else "") not in _LOOPBACK | {"testclient"}):
@@ -472,7 +473,44 @@ def instalar_simulador_facturalo(app, solo_loopback=False):
                                                        else " (ambiente de prueba, no enviado a SUNAT)"),
                 "hash_cpe": "SIMULADO"}
         _emitidos[fid] = comp
+        _payloads[fid] = p
         return {"exito": True, "comprobante": comp, "archivos": {"pdf_url": None, "xml_url": None, "cdr_url": None}}
+
+    def _datos_pdf(fid):
+        """Tanda 19e: datos del PDF desde la fila del comprobante (sobrevive a reinicios). Si la fila aún no tiene
+        el facturalo_id, se usa lo que llegó en la emisión (guardado en memoria, nunca devuelto en la respuesta)."""
+        import json as _json
+        d = {}
+        try:
+            from sqlalchemy import text
+            from app.database import engine
+            with engine.connect() as c:
+                r = c.execute(text(
+                    "SELECT c.fecha_emision, c.total, c.cliente_tipo_doc, c.cliente_num_doc, c.cliente_nombre, c.items, "
+                    "       p.payment_method, col.codigo_matricula "
+                    "FROM comprobantes c LEFT JOIN payments p ON p.id = c.payment_id "
+                    "LEFT JOIN colegiados col ON col.id = p.colegiado_id WHERE c.facturalo_id = :f"), {"f": fid}).fetchone()
+            if r:
+                items = r.items if isinstance(r.items, list) else _json.loads(r.items or "[]")
+                d = {"fecha": r.fecha_emision.strftime("%d/%m/%Y %H:%M") if r.fecha_emision else "",
+                     "total": float(r.total or 0), "doc": r.cliente_num_doc or "",
+                     "tipo_doc": "RUC" if str(r.cliente_tipo_doc) == "6" else "DNI",
+                     "nombre": r.cliente_nombre or "", "matricula": r.codigo_matricula or "",
+                     "forma_pago": (r.payment_method or "").capitalize(),
+                     "items": [((it.get("descripcion") or "").split("\n")[0], float(it.get("cantidad") or 1),
+                                float(it.get("precio_unitario") or 0)) for it in items]}
+        except Exception:
+            d = {}
+        if not d:
+            p = _payloads.get(fid) or {}
+            cl = p.get("cliente") or {}
+            its = [((it.get("descripcion") or "").split("\n")[0], float(it.get("cantidad") or 1),
+                    float(it.get("precio_unitario") or 0)) for it in (p.get("items") or [])]
+            d = {"fecha": p.get("fecha_emision", ""), "doc": cl.get("numero_documento", ""),
+                 "tipo_doc": "RUC" if str(cl.get("tipo_documento")) == "6" else "DNI",
+                 "nombre": cl.get("razon_social", ""), "matricula": "", "forma_pago": p.get("forma_pago", ""),
+                 "items": its, "total": sum(c * u for _, c, u in its)}
+        return d
 
     def _buscar(fid):
         """Tras un reinicio el diccionario está vacío: se busca el comprobante en la base por facturalo_id."""
@@ -502,24 +540,37 @@ def instalar_simulador_facturalo(app, solo_loopback=False):
         buf = io.BytesIO()
         cv = canvas.Canvas(buf, pagesize=A5)
         comp = _buscar(fid)
-        cv.setFont("Helvetica-Bold", 16)
-        cv.setFillColorRGB(0.6, 0.1, 0.1)
-        cv.drawString(40, 530, ROTULO_COMPROBANTE)
-        cv.setFillColorRGB(0, 0, 0)
-        cv.setFont("Helvetica-Bold", 12)
-        cv.drawString(40, 506, "DEMOSTRACIÓN — DATOS FICTICIOS" if ES_DEMO else "AMBIENTE DE PRUEBA")
-        cv.setFont("Helvetica", 11)
-        cv.drawString(40, 486, "Comprobante simulado: no es válido ni fue enviado a SUNAT.")
-        if comp.get("numero_formato"):
-            cv.drawString(40, 468, "Número: %s" % comp["numero_formato"])
-        cv.drawString(40, 450, "Referencia: %s" % fid[:40])
-        # Emisor (tanda 19/20): en la DEMO, el emisor FICTICIO de su base enmascarada y verificada; en el sandbox y en
-        # local (bases con datos reales) NO se imprime ningún dato del emisor real (RUC, razón social, dirección).
-        cv.setFont("Helvetica-Bold", 10)
-        cv.drawString(40, 424, "Emisor (ficticio):" if ES_DEMO else "Emisor:")
-        cv.setFont("Helvetica", 10)
-        for k, linea in enumerate(_emisor_pdf()):
-            cv.drawString(40, 410 - 14 * k, linea[:70])
+        d = _datos_pdf(fid)
+        W, H = A5
+        y = [H - 40]
+
+        def linea(txt, tam=10, negrita=False, dy=14, color=(0, 0, 0)):
+            cv.setFillColorRGB(*color)
+            cv.setFont("Helvetica-Bold" if negrita else "Helvetica", tam)
+            cv.drawString(36, y[0], str(txt)[:78])
+            y[0] -= dy
+        linea(ROTULO_COMPROBANTE, 15, True, 20, (0.6, 0.1, 0.1))
+        linea("DEMOSTRACIÓN — DATOS FICTICIOS" if ES_DEMO else "AMBIENTE DE PRUEBA", 11, True, 15)
+        linea("Comprobante simulado: no es válido ni fue enviado a SUNAT.", 9, False, 18)
+        linea("Número: %s" % (comp.get("numero_formato") or "—"), 10, True)
+        linea("Fecha: %s" % (d.get("fecha") or "—"))
+        linea("Referencia: %s" % fid[:40], 8, False, 16, (0.35, 0.35, 0.35))
+        # Emisor (tanda 19/20): ficticio solo en la DEMO; en sandbox y local, ningún dato del emisor real.
+        linea("Emisor (ficticio):" if ES_DEMO else "Emisor:", 10, True)
+        for t in _emisor_pdf():
+            linea(t, 9, False, 12)
+        y[0] -= 6
+        linea("Cliente", 10, True)
+        linea(d.get("nombre") or "—", 9, False, 12)
+        linea("%s: %s%s" % (d.get("tipo_doc") or "DNI", d.get("doc") or "—",
+                            ("   ·   Matrícula: %s" % d["matricula"]) if d.get("matricula") else ""), 9, False, 18)
+        linea("Concepto", 10, True)
+        for desc, cant, unit in (d.get("items") or []):
+            linea(desc, 9, False, 11)
+            linea("   %g × S/ %.2f = S/ %.2f" % (cant, unit, cant * unit), 9, False, 13)
+        y[0] -= 4
+        linea("Forma de pago: %s" % (d.get("forma_pago") or "—"))
+        linea("TOTAL: S/ %.2f" % float(d.get("total") or 0), 12, True, 18)
         # Marca de agua diagonal
         cv.saveState()
         cv.setFont("Helvetica-Bold", 34)
