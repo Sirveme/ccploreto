@@ -227,7 +227,15 @@ def generar_pdf_preview(
 
     story.append(Spacer(1, 8))
     story.append(HRFlowable(width="100%", thickness=0.5, color=BORDE, spaceAfter=4))
+    # Tanda 19e: con el candado activo (todo ambiente que no es producción) el comprobante lo emite el simulador.
+    try:
+        from app.utils import candado_facturalo as _cand
+        _simulado = bool(_cand.ACTIVO)
+    except Exception:
+        _simulado = False
     story.append(Paragraph(
+        ("Ambiente de prueba: al confirmar se emitirá un comprobante SIMULADO — SIN VALOR TRIBUTARIO. "
+         "No se envía a SUNAT.") if _simulado else
         "Al confirmar se emitirá el comprobante real: se asignará correlativo, se enviará a SUNAT vía facturalo.pro y se generará el PDF oficial.",
         ParagraphStyle('foot', parent=styles['Normal'], fontSize=8,
                        textColor=AZUL_MEDIO, alignment=TA_CENTER)
