@@ -263,6 +263,9 @@ function iniciarApp() {
     // Tanda 19 (opción A): «Pagar esta cuota» desde /secretaria llega con &deuda=<id>: se carga esa cuota.
     const _deu = parseInt(_qs.get('deuda') || '', 10);
     _deudaPrecargada = (_pre && _deu > 0) ? _deu : null;
+    // Tanda 19e: con la cuota pedida se va directo al carrito, sin el modal de situación
+    // (sigue disponible a mano con «Ver situación completa»).
+    _saltarModalPrecarga = !!_deudaPrecargada;
     if (_pre) {
         _precargarColegiado(_pre);
     }
@@ -281,6 +284,7 @@ async function _precargarColegiado(termino) {
             selCol(exact || arr[0]);
         }
     } catch (e) { /* silencioso */ }
+    _saltarModalPrecarga = false;   // tanda 19e: si no se encontró, la próxima búsqueda manual abre el modal
 }
 
 
@@ -694,6 +698,7 @@ function selCol(col) {
 
     // zClaude-95c: el modal (Deuda/Fracc./Bingazo/Beneficios) se abre para TODOS
     // los colegiados, no solo inhábiles, para permitir gestionar Bingazo a hábiles.
+    if (_saltarModalPrecarga) { _saltarModalPrecarga = false; return; }
     setTimeout(() => abrirModalInhabil(col), 200);
 }
 
@@ -719,6 +724,7 @@ function limpiarCol() {
    DEUDAS
    ══════════════════════════════════════════════════ */
 let _deudaPrecargada = null;   // tanda 19: cuota pedida desde /secretaria (una sola vez)
+let _saltarModalPrecarga = false;   // tanda 19e: esa llegada no abre el modal de situación
 
 async function cargarDeudas(id) {
     try {
