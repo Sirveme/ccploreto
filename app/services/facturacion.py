@@ -838,8 +838,21 @@ class FacturacionService:
             _meses_re = r'enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre'
             _patron_periodo = re.compile(rf'\b({_meses_re})\b|\b\d{{4}}\b|\b\d{{4}}-\d{{2}}\b', re.IGNORECASE)
 
+            # Tanda 19e: «\b\d{4}\b» borraba también los números de un código como FRACC-2026-0041
+            # (salía «FRACC--»). Los códigos LETRAS-AAAA-NNNN se apartan antes de quitar periodos.
+            _patron_codigo = re.compile(r'\b[A-Z]{2,}-\d{4}-\d{3,}\b')
+
+            def _sin_periodos(txt: str) -> str:
+                guardados = []
+
+                def _apartar(m):
+                    guardados.append(m.group(0))
+                    return '\x00%d\x00' % (len(guardados) - 1)
+                t = _patron_periodo.sub('', _patron_codigo.sub(_apartar, txt or ''))
+                return re.sub(r'\x00(\d+)\x00', lambda m: guardados[int(m.group(1))], t)
+
             def _clave_agrupacion(txt: str) -> str:
-                limpio = _patron_periodo.sub('', txt or '')
+                limpio = _sin_periodos(txt)
                 return re.sub(r'\s+', ' ', limpio).strip().lower() or (txt or 'cuota').lower()
 
             # zClaude-96: para pagos parciales, el monto del ítem debe ser el
@@ -865,7 +878,7 @@ class FacturacionService:
                 concepto_orig = deuda.concept or "Cuota ordinaria"
                 clave = _clave_agrupacion(concepto_orig)
                 if clave not in grupos:
-                    nombre_grupo = _patron_periodo.sub('', concepto_orig)
+                    nombre_grupo = _sin_periodos(concepto_orig)
                     nombre_grupo = re.sub(r'\s+', ' ', nombre_grupo).strip() or concepto_orig
                     grupos[clave] = {"nombre": nombre_grupo, "periodos": [], "monto_total": 0.0, "es_bingazo": False}
                     orden.append(clave)
