@@ -70,6 +70,14 @@ APIS_NET_PE_TOKEN = os.getenv("APIS_NET_PE_TOKEN", "") or APIS_NET_PE_KEY
 # Router para la página HTML (sin prefix)
 page_router = APIRouter(tags=["Caja"])
 
+# ── Tanda 22: rutas de CONSULTA de Caja → inicio de sesión + rol (401/403 en JSON) ──────────────
+# El control es por sesión y rol, NUNCA por caja abierta: con la caja cerrada se sigue consultando.
+# _T22_CONSULTA: lectura (historial, comprobantes, deudas, sesiones, PDF, vista previa del cobro, DNI/RUC).
+# Colegiado, user, editor, etc.: 403. Las acciones que mueven dinero NO usan esto (tienen su propio control).
+from app.utils.sesion_api import exigir_roles as _t22_exigir_roles
+_T22_ROLES_CONSULTA = ("cajero", "secretaria", "tesorero", "admin", "sote", "decano")
+_T22_CONSULTA = Depends(_t22_exigir_roles(*_T22_ROLES_CONSULTA))
+
 
 PERU_TZ = timezone(timedelta(hours=-5))
 
@@ -282,7 +290,7 @@ class AltaRapidaSchema(BaseModel):
 # ENDPOINTS
 # ============================================================
 
-@router.get("/buscar-colegiado")
+@router.get("/buscar-colegiado", dependencies=[_T22_CONSULTA])
 async def buscar_colegiado(
     q: str = Query(..., min_length=2, description="DNI, matrícula o nombre"),
     db: Session = Depends(get_db),
@@ -338,7 +346,7 @@ async def buscar_colegiado(
     return resultados
 
 
-@router.get("/deudas/{colegiado_id}")
+@router.get("/deudas/{colegiado_id}", dependencies=[_T22_CONSULTA])
 async def obtener_deudas(
     colegiado_id: int,
     db: Session = Depends(get_db),
@@ -610,7 +618,7 @@ async def colegiado_proxima_matricula(
     }
 
 
-@router.get("/conceptos")
+@router.get("/conceptos", dependencies=[_T22_CONSULTA])
 async def listar_conceptos(
     categoria: Optional[str] = None,
     solo_publico: bool = False,
@@ -641,7 +649,7 @@ async def listar_conceptos(
     } for c in conceptos]
 
 
-@router.get("/categorias")
+@router.get("/categorias", dependencies=[_T22_CONSULTA])
 async def listar_categorias(db: Session = Depends(get_db)):
     """Lista las categorías de conceptos que tienen conceptos activos"""
     categorias = db.query(
@@ -1173,7 +1181,7 @@ async def registrar_cobro(
 # VISTA PREVIA — genera PDF sin tocar BD ni SUNAT
 # ════════════════════════════════════════════════════════════
 
-@router.post("/cobrar/preview")
+@router.post("/cobrar/preview", dependencies=[_T22_CONSULTA])
 async def preview_cobro(
     cobro: RegistrarCobroRequest,
     db: Session = Depends(get_db),
@@ -1454,7 +1462,7 @@ async def preview_cobro(
 # ════════════════════════════════════════════════════════════
 
 
-@router.get("/comprobante/{payment_id}")
+@router.get("/comprobante/{payment_id}", dependencies=[_T22_CONSULTA])
 async def obtener_comprobante_pago(
     payment_id: int,
     db: Session = Depends(get_db),
@@ -1531,7 +1539,7 @@ async def obtener_comprobante_pago(
     }
 
 
-@router.get("/comprobante/{payment_id}/pdf")
+@router.get("/comprobante/{payment_id}/pdf", dependencies=[_T22_CONSULTA])
 async def descargar_pdf_comprobante(
     payment_id: int,
     db: Session = Depends(get_db),
@@ -1593,7 +1601,7 @@ async def descargar_pdf_comprobante(
         raise HTTPException(502, detail=f"Error de conexión: {str(e)}")
 
 
-@router.get("/comprobantes/{comprobante_id}/pdf")
+@router.get("/comprobantes/{comprobante_id}/pdf", dependencies=[_T22_CONSULTA])
 async def descargar_pdf_por_comprobante(
     comprobante_id: int,
     db: Session = Depends(get_db),
@@ -1643,7 +1651,7 @@ async def descargar_pdf_por_comprobante(
 # RESUMEN Y ÚLTIMOS COBROS
 # ============================================================
 
-@router.get("/resumen-dia")
+@router.get("/resumen-dia", dependencies=[_T22_CONSULTA])
 async def resumen_del_dia(db: Session = Depends(get_db)):
     """Resumen de cobros del día para la pantalla de caja."""
     ahora = datetime.now(PERU_TZ)
@@ -1675,7 +1683,7 @@ async def resumen_del_dia(db: Session = Depends(get_db)):
     }
 
 
-@router.get("/ultimos-cobros")
+@router.get("/ultimos-cobros", dependencies=[_T22_CONSULTA])
 async def ultimos_cobros(
     limit: int = Query(10, ge=1, le=50),
     db: Session = Depends(get_db),
@@ -1947,7 +1955,7 @@ async def export_comprobantes_dia(
     )
 
 
-@router.get("/sesion-actual")
+@router.get("/sesion-actual", dependencies=[_T22_CONSULTA])
 async def sesion_actual(
     centro_costo_id: int = Query(1),
     db: Session = Depends(get_db),
@@ -2088,7 +2096,7 @@ async def cerrar_caja(
     }
 
 
-@router.get("/cierre-caja/{sesion_id}/pdf")
+@router.get("/cierre-caja/{sesion_id}/pdf", dependencies=[_T22_CONSULTA])
 async def pdf_cierre_caja(sesion_id: int, db: Session = Depends(get_db)):
     """Genera y descarga el PDF de cierre de caja."""
     from app.models import SesionCaja, EgresoCaja, Organization, CentroCosto, UsuarioAdmin
@@ -2184,7 +2192,7 @@ async def pdf_cierre_caja(sesion_id: int, db: Session = Depends(get_db)):
 # ENDPOINT PARA LISTAR SESIONES CERRADAS (para historial)
 # ══════════════════════════════════════════════════════════
 
-@router.get("/sesiones-caja")
+@router.get("/sesiones-caja", dependencies=[_T22_CONSULTA])
 async def listar_sesiones(
     estado: Optional[str] = "cerrada",
     limit: int = Query(20, ge=1, le=100),
@@ -2299,7 +2307,7 @@ async def registrar_egreso(
     }
 
 
-@router.get("/egresos/{sesion_id}")
+@router.get("/egresos/{sesion_id}", dependencies=[_T22_CONSULTA])
 async def listar_egresos(sesion_id: int, db: Session = Depends(get_db)):
     """Lista egresos de una sesión"""
     from app.models import EgresoCaja
@@ -2323,7 +2331,7 @@ async def listar_egresos(sesion_id: int, db: Session = Depends(get_db)):
     } for e in egresos]
 
 
-@router.get("/historial-sesiones")
+@router.get("/historial-sesiones", dependencies=[_T22_CONSULTA])
 async def historial_sesiones(
     centro_costo_id: Optional[int] = None,
     limit: int = Query(20, ge=1, le=100),
@@ -2419,7 +2427,7 @@ async def liquidar_egreso(
     }
 
 
-@router.get("/egresos-actual")
+@router.get("/egresos-actual", dependencies=[_T22_CONSULTA])
 async def egresos_sesion_actual(
     centro_costo_id: int = Query(1),
     db: Session = Depends(get_db),
@@ -2495,7 +2503,7 @@ def _pagos_con_anulacion_pendiente(db: Session, payment_ids) -> set:
         return set()
 
 
-@router.get("/historial-cobros")
+@router.get("/historial-cobros", dependencies=[_T22_CONSULTA])
 async def historial_cobros(
     fecha: str,
     metodo_pago: Optional[str] = None,
@@ -2892,7 +2900,7 @@ async def solicitar_anulacion(
             "mensaje": "Solicitud de anulación enviada al Administrador."}
 
 
-@router.get("/comprobante/{payment_id}")
+@router.get("/comprobante/{payment_id}", dependencies=[_T22_CONSULTA])
 async def ver_comprobante(payment_id: int, db: Session = Depends(get_db)):
     """Detalle de comprobante(s) asociados a un pago."""
     comps = db.query(Comprobante).filter(
@@ -2928,7 +2936,7 @@ async def ver_comprobante(payment_id: int, db: Session = Depends(get_db)):
     }
 
 
-@router.get("/comprobantes")
+@router.get("/comprobantes", dependencies=[_T22_CONSULTA])
 async def listar_comps(
     buscar: Optional[str] = None,
     tipo: Optional[str] = None,
@@ -3018,7 +3026,7 @@ async def listar_comps(
     }
 
 
-@router.get("/comprobantes/{comprobante_id}/estado")
+@router.get("/comprobantes/{comprobante_id}/estado", dependencies=[_T22_CONSULTA])
 async def estado_comprobante(
     comprobante_id: int,
     db: Session = Depends(get_db),
@@ -3139,7 +3147,7 @@ async def reenviar_comprobante(
     }
 
 
-@router.get("/consulta-ruc/{ruc}")
+@router.get("/consulta-ruc/{ruc}", dependencies=[_T22_CONSULTA])
 async def consulta_ruc(ruc: str):
     """Consulta RUC en apis.net.pe (v1 + Authorization Bearer). Devuelve
     razon_social + direccion. Mismo patrón que api_tienda/portal_pagos.
@@ -3168,7 +3176,7 @@ async def consulta_ruc(ruc: str):
     return {"razon_social": None, "direccion": None}
 
 
-@router.get("/consulta-dni/{dni}")
+@router.get("/consulta-dni/{dni}", dependencies=[_T22_CONSULTA])
 async def consulta_dni(dni: str):
     """Consulta DNI en RENIEC vía apis.net.pe — MISMO patrón que Facturalo/QueVendi:
     v2/reniec/dni + Authorization Bearer con APIS_NET_PE_TOKEN. RENIEN exige token
@@ -3531,7 +3539,7 @@ async def correccion_log(
 # FRACCIONAMIENTO — Detalle del plan + cuotas para tab de Caja
 # ═══════════════════════════════════════════════════════════
 
-@router.get("/fraccionamiento/{colegiado_id}")
+@router.get("/fraccionamiento/{colegiado_id}", dependencies=[_T22_CONSULTA])
 async def fraccionamiento_detalle_caja(
     colegiado_id: int,
     db: Session = Depends(get_db),
@@ -3910,3 +3918,166 @@ async def bingazo_asignar_manual(
     """Generar deuda + asignación para un colegiado registrado después de activar."""
     svc = BingazoService(db, member.organization_id)
     return svc.asignar_manual(evento_id, body.colegiado_id)
+
+
+# ════════════════════════════════════════════════════════════
+# Tanda 21 — Enlace PÚBLICO al PDF del comprobante (sin sesión, token firmado con vencimiento)
+# ────────────────────────────────────────────────────────────
+# · Token = <id del comprobante 6 bytes + día de vencimiento 3 bytes> . <HMAC-SHA256 truncado a 128 bits>,
+#   en base64url (35 caracteres). La firma cubre id + organización + facturalo_id + vencimiento: no se puede
+#   adivinar, ni pasar de un comprobante a otro, ni alargar la vigencia.
+# · Vence a los 365 días de emitido el enlace. La fecha va DENTRO de la firma: no hay tabla ni SQL.
+# · La clave sale de SECRET_KEY y del ENVIRONMENT: un enlace hecho en sandbox/demo/local no abre en producción
+#   ni al revés. Sin SECRET_KEY propia (vacía, corta o de ejemplo) no se emite enlace.
+# · Revocación: cambiar SECRET_KEY o la versión "v1" de la etiqueta invalida todos los enlaces.
+# · El enlace solo entrega el PDF que ya ve el cajero (mismo proxy descargar_pdf_por_comprobante). No hay
+#   página intermedia ni JSON con datos. Boleta/Factura no anuladas; organización del host.
+# · Emitir el enlace exige INICIO DE SESIÓN y rol (cajero, secretaria, tesorero, admin, sote, decano). NO depende de la
+#   sesión de caja: un admin o tesorero puede emitirlo con la caja cerrada.
+# ════════════════════════════════════════════════════════════
+import hmac as _t21_hmac
+import hashlib as _t21_hashlib
+import time as _t21_time
+from fastapi.responses import HTMLResponse as _T21HTML
+
+_T21_CLAVES_DE_EJEMPLO = {"secret_dev_key", "tu-clave-secreta", "changeme", "secret"}
+_T21_ROLES = ("cajero", "secretaria", "tesorero", "admin", "sote", "decano")
+_T21_DIAS_VIGENCIA = 365
+_T21_CABECERAS = {"Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow, noarchive",
+                  "Referrer-Policy": "no-referrer"}
+
+
+def _t21_hoy():
+    # Día UTC (días desde 1970-01-01). El enlace vale hasta el final del día UTC de vencimiento.
+    return int(_t21_time.time() // 86400)
+
+
+def _t21_clave():
+    sk = os.getenv("SECRET_KEY", "")
+    if len(sk) < 16 or sk.strip().lower() in _T21_CLAVES_DE_EJEMPLO:
+        return None
+    ambiente = os.getenv("ENVIRONMENT", "").strip().lower() or "local"
+    return _t21_hmac.new(sk.encode("utf-8"), ("comprobante-publico-v1|" + ambiente).encode("utf-8"),
+                         _t21_hashlib.sha256).digest()
+
+
+def _t21_firma(clave, comp, vence):
+    msg = ("%s|%s|%s|%s" % (comp.id, comp.organization_id, comp.facturalo_id or "", vence)).encode("utf-8")
+    return _t21_hmac.new(clave, msg, _t21_hashlib.sha256).digest()[:16]
+
+
+def _t21_b64(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+
+
+def _t21_de_b64(s):
+    if not s or any(ch not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_" for ch in s):
+        raise ValueError("token")
+    b = base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+    if _t21_b64(b) != s:          # forma canónica: cada enlace tiene una sola escritura válida
+        raise ValueError("token")
+    return b
+
+
+def _t21_vence_iso(vence):
+    return date.fromordinal(date(1970, 1, 1).toordinal() + int(vence)).isoformat()
+
+
+def token_comprobante_publico(comp, hoy=None):
+    # (token, día de vencimiento), o (None, None) si no se puede emitir (sin clave propia o sin Facturalo).
+    clave = _t21_clave()
+    if not clave or comp is None or not comp.facturalo_id or not comp.id:
+        return None, None
+    vence = (_t21_hoy() if hoy is None else hoy) + _T21_DIAS_VIGENCIA
+    cab = int(comp.id).to_bytes(6, "big") + int(vence).to_bytes(3, "big")
+    return _t21_b64(cab) + "." + _t21_b64(_t21_firma(clave, comp, vence)), vence
+
+
+def _t21_resolver(db, token, org_id, hoy=None):
+    # (comprobante, "ok") · (None, "vencido") · (None, "invalido"). La firma se valida ANTES del vencimiento.
+    clave = _t21_clave()
+    if not clave or not token or len(token) > 64 or token.count(".") != 1 or not org_id:
+        return None, "invalido"
+    a, b = token.split(".")
+    try:
+        cab = _t21_de_b64(a)
+        firma = _t21_de_b64(b)
+    except Exception:
+        return None, "invalido"
+    if len(cab) != 9 or len(firma) != 16:
+        return None, "invalido"
+    cid, vence = int.from_bytes(cab[:6], "big"), int.from_bytes(cab[6:], "big")
+    if cid <= 0:
+        return None, "invalido"
+    comp = db.query(Comprobante).filter(Comprobante.id == cid).first()
+    if (comp is None or comp.organization_id != org_id or comp.tipo not in ("01", "03")
+            or comp.status in ("anulado", "rejected") or not comp.facturalo_id):
+        return None, "invalido"
+    if not _t21_hmac.compare_digest(firma, _t21_firma(clave, comp, vence)):
+        return None, "invalido"
+    if (_t21_hoy() if hoy is None else hoy) > vence:
+        return None, "vencido"
+    return comp, "ok"
+
+
+def _t21_es_simulado(comp):
+    try:
+        from app.utils.candado_facturalo import es_produccion
+        if not es_produccion():
+            return True
+    except Exception:
+        return True
+    etiqueta, _ = get_estado_display(comp)
+    return str(etiqueta or "").upper().startswith("SIMULADO")
+
+
+def _t21_pagina(codigo, titulo, texto):
+    html = ('<!doctype html><html lang="es"><head><meta charset="utf-8">'
+            '<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">'
+            '<title>%s</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:15vh auto;'
+            'padding:0 1rem;text-align:center;color:#333"><h1 style="font-size:1.3rem">%s</h1><p>%s</p></body></html>'
+            % (titulo, titulo, texto))
+    return _T21HTML(html, status_code=codigo, headers=dict(_T21_CABECERAS))
+
+
+@router.get("/comprobante/{payment_id}/enlace-publico")
+async def enlace_publico_comprobante(
+    payment_id: int,
+    db: Session = Depends(get_db),
+    member: Member = Depends(get_current_member),
+):
+    # Tanda 21: ruta (relativa) del enlace público al PDF del comprobante de un pago.
+    # Exige inicio de sesión y rol; NO depende de la sesión de caja (sirve con la caja cerrada).
+    if member.role not in _T21_ROLES:
+        raise HTTPException(403, detail="Acceso restringido")
+    comp = db.query(Comprobante).filter(
+        Comprobante.payment_id == payment_id,
+        Comprobante.organization_id == member.organization_id,
+        Comprobante.tipo.in_(["01", "03"]),
+    ).order_by(Comprobante.created_at.desc()).first()
+    if not comp:
+        raise HTTPException(404, detail="Comprobante no encontrado")
+    tok, vence = token_comprobante_publico(comp)
+    return {
+        "ruta": ("/comprobante/" + tok) if tok else None,
+        "vence": _t21_vence_iso(vence) if vence else None,
+        "numero": get_numero_display(comp),
+        "simulado": _t21_es_simulado(comp),
+        "motivo": None if tok else "Sin enlace público (falta SECRET_KEY propia o el comprobante aún no está en Facturalo)",
+    }
+
+
+@page_router.get("/comprobante/{token}")
+async def comprobante_publico_pdf(token: str, request: Request, db: Session = Depends(get_db)):
+    # Tanda 21: PDF del comprobante para el colegiado, sin iniciar sesión. Solo con token válido y vigente.
+    org = getattr(request.state, "org", None) or {}
+    org_id = org.get("id") if isinstance(org, dict) else getattr(org, "id", None)
+    comp, estado = _t21_resolver(db, token, org_id)
+    if estado == "vencido":
+        return _t21_pagina(410, "Enlace vencido", "Este enlace ya venció. Pide al Colegio que te envíe uno nuevo.")
+    if comp is None:
+        return _t21_pagina(404, "Enlace no válido", "Revisa que el enlace esté completo o pide uno nuevo al Colegio.")
+    resp = await descargar_pdf_por_comprobante(comp.id, db)
+    for k, v in _T21_CABECERAS.items():
+        resp.headers[k] = v
+    return resp

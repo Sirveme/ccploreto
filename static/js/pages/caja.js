@@ -1472,6 +1472,7 @@ async function ejecutarCobro() {
                     compPdf.href = proxyUrl;
                     compLoading.style.display = 'none';
                     compActions.style.display = 'flex';
+                    _t21Preparar(lastPaymentId);   // tanda 21
                 } else if (lastPaymentId) {
                     compLoading.style.display = 'flex';
                     compActions.style.display = 'none';
@@ -1554,6 +1555,7 @@ function startPdfPolling(paymentId) {
                     document.getElementById('successCompPdf').href = d.pdf_url;
                     document.getElementById('successCompLoading').style.display = 'none';
                     document.getElementById('successActions').style.display = 'flex';
+                    _t21Preparar(paymentId);   // tanda 21
                     stopPdfPolling();
                     return;
                 }
@@ -1568,6 +1570,79 @@ function startPdfPolling(paymentId) {
 
 function stopPdfPolling() {
     if (pdfPollTimer) { clearInterval(pdfPollTimer); pdfPollTimer = null; }
+}
+
+
+/* ══════════════════════════════════════════════════
+   TANDA 21 — ENLACE PÚBLICO + WHATSAPP / EMAIL / COPIAR / COMPARTIR
+   El enlace (/comprobante/<token>) abre el PDF sin sesión y vence a los 365 días.
+   En sandbox/demo/local el texto lleva el rótulo SIMULADO y el PDF es el del
+   simulador (marcado). «Compartir» (hoja del sistema) solo aparece donde el
+   navegador tiene navigator.share, y comparte el MISMO enlace público.
+   ══════════════════════════════════════════════════ */
+let _t21Url = null, _t21Simulado = false, _t21Pid = null;
+
+async function _t21Preparar(paymentId) {
+    _t21Pid = paymentId; _t21Url = null; _t21Simulado = _esSandbox();
+    _t21Botones();
+    if (!paymentId) return;
+    try {
+        const r = await fetch(`${API}/comprobante/${paymentId}/enlace-publico`);
+        if (r.ok) {
+            const d = await r.json();
+            if (_t21Pid !== paymentId) return;          // llegó tarde: ya es otro cobro
+            if (d.ruta) _t21Url = location.origin + d.ruta;
+            _t21Simulado = _t21Simulado || !!d.simulado;
+        }
+    } catch (e) { /* sin enlace: se comparte solo el texto */ }
+    _t21Botones();
+}
+
+function _t21Texto(conEnlace = true) {
+    const numero = lastCompNumero || 'Comprobante';
+    let t = `${numero} — ${_inst().corto}\nTotal: ${document.getElementById('successAmt').textContent}`;
+    if (_t21Simulado) t += `\n${ROTULO_SIMULADO}`;
+    if (_t21Url && conEnlace) t += `\nVer comprobante: ${_t21Url}`;
+    return t;
+}
+
+function _t21Telefono() {
+    const tel = String((colActual && colActual.telefono) || '').replace(/\D/g, '');
+    if (/^9\d{8}$/.test(tel)) return '51' + tel;
+    if (/^519\d{8}$/.test(tel)) return tel;
+    return '';   // sin número válido: WhatsApp deja elegir el contacto
+}
+
+function _t21Botones() {
+    const texto = _t21Texto();
+    const wa = document.getElementById('successWaBtn');
+    const mail = document.getElementById('successMailBtn');
+    if (wa) wa.href = 'https://wa.me/' + _t21Telefono() + '?text=' + encodeURIComponent(texto);
+    if (mail) mail.href = 'mailto:' + encodeURIComponent((colActual && colActual.email) || '') +
+        '?subject=' + encodeURIComponent((_t21Simulado ? '[SIMULADO] ' : '') + (lastCompNumero || 'Comprobante') + ' — ' + _inst().corto) +
+        '&body=' + encodeURIComponent(texto);
+    const nat = document.getElementById('successNativeShareBtn');
+    if (nat) nat.style.display = (navigator && navigator.share) ? '' : 'none';
+}
+
+async function copiarEnlaceComprobanteCaja() {
+    const valor = _t21Url ? (_t21Simulado ? `${_t21Url}\n${ROTULO_SIMULADO}` : _t21Url) : _t21Texto();
+    try {
+        await navigator.clipboard.writeText(valor);
+    } catch (e) {
+        const ta = document.createElement('textarea');
+        ta.value = valor; document.body.appendChild(ta); ta.select();
+        try { document.execCommand('copy'); } catch (e2) { /* sin portapapeles */ }
+        document.body.removeChild(ta);
+    }
+    toast(_t21Url ? 'Enlace del comprobante copiado' : 'Sin enlace público: se copió el texto', 'ok');
+}
+
+async function compartirEnlaceComprobanteCaja() {
+    if (!(navigator && navigator.share)) { copiarEnlaceComprobanteCaja(); return; }
+    const datos = { title: (_t21Simulado ? '[SIMULADO] ' : '') + (lastCompNumero || 'Comprobante'), text: _t21Texto(false) };
+    if (_t21Url) datos.url = _t21Url;
+    try { await navigator.share(datos); } catch (e) { /* el usuario canceló */ }
 }
 
 

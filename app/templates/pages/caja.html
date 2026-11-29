@@ -655,7 +655,11 @@
             </div>
             <div class="success-actions" id="successActions" style="display:none;">
                 <a class="success-action-btn primary" id="successCompPdf" href="#" target="_blank">📄 Ver PDF</a>
-                <button class="success-action-btn secondary" id="successShareBtn" onclick="compartirComprobante()">📤 Compartir</button>
+                <!-- Tanda 21: enlace público + WhatsApp / Email / Copiar (todos los ambientes); Compartir solo con navigator.share -->
+                <a class="success-action-btn secondary" id="successWaBtn" href="#" target="_blank" rel="noopener">📱 WhatsApp</a>
+                <a class="success-action-btn secondary" id="successMailBtn" href="#">📧 Email</a>
+                <button class="success-action-btn secondary" id="successShareBtn" onclick="copiarEnlaceComprobanteCaja()">🔗 Copiar</button>
+                <button class="success-action-btn secondary" id="successNativeShareBtn" onclick="compartirEnlaceComprobanteCaja()" style="display:none">📤 Compartir</button>
             </div>
             <div class="success-comp-error" id="successCompErr"></div>
         </div>

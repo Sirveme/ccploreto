@@ -580,7 +580,8 @@ async def iniciar_openpay_publico(
         # Ej: "CCPL: Gorro Institucional x2, Polo Institucional x1"
         partes = [f"{i['nombre']} x{i['cantidad']}" for i in items_procesados]
         descripcion = f"CCPL: {', '.join(partes)}"[:250]
-        redirect_url  = f"{APP_BASE_URL}/tienda/pago-resultado?payment={payment.id}"
+        from app.routers.openpay import _t22_firma_pago   # tanda 22: enlace firmado
+        redirect_url  = f"{APP_BASE_URL}/tienda/pago-resultado?payment={payment.id}&t={_t22_firma_pago(payment.id, org.id) or ''}"
 
         resultado = await openpay_service.crear_cargo_redirect(
             order_id       = order_id,
@@ -817,7 +818,7 @@ def _render_tienda_resultado(
   async function verificar() {{
     intentos++;
     try {{
-      const r = await fetch('/pagos/resultado/comprobante?payment=' + PID, {{cache:'no-store'}});
+      const r = await fetch('/pagos/resultado/comprobante?payment=' + PID + '&t=' + encodeURIComponent(new URLSearchParams(location.search).get('t') || ''), {{cache:'no-store'}});
       if (r.ok) {{
         const data = await r.json();
         if (data.comprobante) {{ pintar(data.comprobante); return; }}

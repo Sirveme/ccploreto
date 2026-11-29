@@ -47,6 +47,83 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["openpay"])
 
 
+# ── Tanda 22: acceso al resultado de un pago público por ENLACE FIRMADO (no por id correlativo) ──
+# OpenPay vuelve a /pagos/resultado?payment=<id>&t=<firma>. La firma (HMAC-SHA256 de id + organización,
+# 128 bits) se calcula con SECRET_KEY + ENVIRONMENT: no se puede adivinar ni pasar a otro pago. Sin tabla.
+# La página deja una cookie HttpOnly «pago_publico» (2 días) para que su propio sondeo (estado, comprobante,
+# consulta a OpenPay, PDF/XML) funcione sin cambiar la plantilla. También entran: el personal con sesión
+# (cajero…decano) y el colegiado dueño del pago con su sesión. Sin acceso: la misma respuesta que «no existe».
+# NO cambia el webhook, ni el cobro, ni la imputación, ni la emisión del comprobante.
+import hmac as _t22_hmac
+import hashlib as _t22_hashlib
+import base64 as _t22_base64
+
+_T22_CLAVES_DE_EJEMPLO = {"secret_dev_key", "tu-clave-secreta", "changeme", "secret"}
+_T22_ROLES_PERSONAL = ("cajero", "secretaria", "tesorero", "admin", "sote", "decano")
+_T22_COOKIE = "pago_publico"
+
+
+def _t22_org_id(org):
+    if isinstance(org, dict):
+        return org.get("id")
+    return getattr(org, "id", None) or (org if isinstance(org, int) else None)
+
+
+def _t22_firma_pago(payment_id, org_id):
+    sk = os.getenv("SECRET_KEY", "")
+    if len(sk) < 16 or sk.strip().lower() in _T22_CLAVES_DE_EJEMPLO or not payment_id or not org_id:
+        return None
+    ambiente = os.getenv("ENVIRONMENT", "").strip().lower() or "local"
+    clave = _t22_hmac.new(sk.encode("utf-8"), ("pago-publico-v1|" + ambiente).encode("utf-8"), _t22_hashlib.sha256).digest()
+    firma = _t22_hmac.new(clave, ("%s|%s" % (int(payment_id), int(org_id))).encode("utf-8"), _t22_hashlib.sha256).digest()[:16]
+    return _t22_base64.urlsafe_b64encode(firma).rstrip(b"=").decode("ascii")
+
+
+def _t22_url_resultado(payment_id, org_id):
+    t = _t22_firma_pago(payment_id, org_id)
+    return f"{APP_BASE_URL}/pagos/resultado?payment={payment_id}" + (f"&t={t}" if t else "")
+
+
+def _t22_acceso_pago(request, db, payment_id, org):
+    oid = _t22_org_id(org)
+    if not payment_id or not oid:
+        return False
+    esperado = _t22_firma_pago(payment_id, oid)
+    if esperado:
+        candidatos = [request.query_params.get("t") or ""]
+        ck = request.cookies.get(_T22_COOKIE) or ""
+        if ck.count(".") == 1 and ck.split(".")[0] == str(payment_id):
+            candidatos.append(ck.split(".")[1])
+        for c in candidatos:
+            if c and len(c) <= 64 and _t22_hmac.compare_digest(c.encode("ascii", "ignore"), esperado.encode("ascii")):
+                return True
+    # Con sesión: el personal, o el colegiado dueño del pago.
+    if not request.cookies.get("access_token"):
+        return False
+    try:
+        m = get_current_member(request, db)
+    except Exception:
+        return False
+    if m is None or m.organization_id != oid:
+        return False
+    if m.role in _T22_ROLES_PERSONAL:
+        return True
+    fila = db.execute(text("""
+        SELECT 1 FROM payments p JOIN colegiados c ON c.id = p.colegiado_id
+        WHERE p.id = :pid AND p.organization_id = :oid AND c.member_id = :mid
+    """), {"pid": payment_id, "oid": oid, "mid": m.id}).fetchone()
+    return fila is not None
+
+
+def _t22_poner_cookie(resp, request, payment_id, org):
+    t = _t22_firma_pago(payment_id, _t22_org_id(org))
+    if t and request.query_params.get("t") and _t22_hmac.compare_digest(request.query_params.get("t").encode("ascii", "ignore"), t.encode("ascii")):
+        https = (request.headers.get("x-forwarded-proto") or request.url.scheme) == "https"
+        resp.set_cookie(_T22_COOKIE, f"{payment_id}.{t}", max_age=2 * 86400, httponly=True, samesite="lax",
+                        secure=https, path="/")
+    return resp
+
+
 # ══════════════════════════════════════════════════════════════
 # 1. INICIAR PAGO
 #    El colegiado selecciona deudas y hace clic en "Pagar"
@@ -210,7 +287,7 @@ async def openpay_iniciar_pago(
     redirect_url = (
         construir_redirect_url(col.id, debt_ids_db)
         if debt_ids_db
-        else f"{APP_BASE_URL}/pagos/resultado?payment={payment_id}"
+        else _t22_url_resultado(payment_id, col.organization_id)   # tanda 22: enlace firmado
     )
 
     # ── Llamar a OpenPay ───────────────────────────────────────
@@ -366,7 +443,7 @@ async def openpay_iniciar_pago_publico(
 
     order_id     = construir_order_id(payment_id)
     # Resultado va a página neutral (sin login requerido)
-    redirect_url = f"{APP_BASE_URL}/pagos/resultado?payment={payment_id}"
+    redirect_url = _t22_url_resultado(payment_id, org["id"])   # tanda 22: enlace firmado
 
     try:
         cargo = await crear_cargo_redirect(
@@ -863,7 +940,7 @@ async def pago_resultado_publico(
     org = request.state.org
     pago = None
 
-    if payment:
+    if payment and _t22_acceso_pago(request, db, payment, org):   # tanda 22
         pago = db.execute(text("""
             SELECT p.id, p.amount, p.status, p.openpay_transaction_id,
                    c.apellidos_nombres, c.codigo_matricula
@@ -873,11 +950,12 @@ async def pago_resultado_publico(
               AND p.organization_id = :oid
         """), {"pid": payment, "oid": org["id"] if org else 0}).fetchone()
 
-    return templates.TemplateResponse("partials/pago_resultado_publico.html", {
+    resp = templates.TemplateResponse("partials/pago_resultado_publico.html", {
         "request": request,
         "pago":    pago,
         "org":     org or {},
     })
+    return _t22_poner_cookie(resp, request, payment, org) if pago else resp   # tanda 22
 
 
 # ── Endpoint 1: consulta estado en BD (para el polling JS) ──
@@ -890,6 +968,8 @@ async def consultar_estado_pago(
     """Consulta rápida del estado de un payment en BD."""
     from sqlalchemy import text
     org = request.state.org
+    if not _t22_acceso_pago(request, db, payment, org):   # tanda 22
+        return JSONResponse({"status": "not_found"}, status_code=404)
     row = db.execute(text("""
         SELECT status FROM payments
         WHERE id = :pid AND organization_id = :oid
@@ -916,6 +996,8 @@ async def consultar_comprobante_de_pago(
     """
     from sqlalchemy import text
     org = request.state.org
+    if not _t22_acceso_pago(request, db, payment, org):   # tanda 22
+        return JSONResponse({"error": "payment_not_found"}, status_code=404)
 
     payment_row = db.execute(text("""
         SELECT id, status
@@ -947,6 +1029,8 @@ async def consultar_comprobante_de_pago(
                   "Boleta"  if comp_row.tipo == "03" else
                   "Comprobante")
 
+    _t22_t = _t22_firma_pago(payment, _t22_org_id(org))   # tanda 22: los enlaces PDF/XML llevan la firma
+    _t22_q = f"?t={_t22_t}" if _t22_t else ""
     try:
         numero_formato = f"{comp_row.serie}-{str(comp_row.numero).zfill(8)}"
     except Exception:
@@ -966,8 +1050,8 @@ async def consultar_comprobante_de_pago(
             "total":           float(comp_row.total) if comp_row.total is not None else None,
             # URLs públicas: usamos proxy interno porque Facturalo exige headers
             # x-api-key / x-api-secret que no se pueden enviar desde un click público.
-            "pdf_url":         f"/comprobantes/payment/{payment}/pdf" if comp_row.pdf_url else None,
-            "xml_url":         f"/comprobantes/payment/{payment}/xml" if comp_row.xml_url else None,
+            "pdf_url":         f"/comprobantes/payment/{payment}/pdf{_t22_q}" if comp_row.pdf_url else None,
+            "xml_url":         f"/comprobantes/payment/{payment}/xml{_t22_q}" if comp_row.xml_url else None,
             "cdr_url":         comp_row.cdr_url,
             "mensaje_sunat":   comp_row.sunat_response_description,
             "codigo_sunat":    comp_row.sunat_response_code,
@@ -1038,18 +1122,24 @@ async def _proxy_facturalo_archivo(
 @router.get("/comprobantes/payment/{payment_id}/pdf")
 async def proxy_pdf_comprobante(
     payment_id: int,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """Sirve el PDF del comprobante asociado a un payment vía proxy a Facturalo."""
+    if not _t22_acceso_pago(request, db, payment_id, getattr(request.state, "org", None)):   # tanda 22
+        raise HTTPException(status_code=404, detail="Comprobante no encontrado")
     return await _proxy_facturalo_archivo(payment_id, db, "pdf_url", "application/pdf", "pdf")
 
 
 @router.get("/comprobantes/payment/{payment_id}/xml")
 async def proxy_xml_comprobante(
     payment_id: int,
+    request: Request,
     db: Session = Depends(get_db),
 ):
     """Sirve el XML del comprobante asociado a un payment vía proxy a Facturalo."""
+    if not _t22_acceso_pago(request, db, payment_id, getattr(request.state, "org", None)):   # tanda 22
+        raise HTTPException(status_code=404, detail="Comprobante no encontrado")
     return await _proxy_facturalo_archivo(payment_id, db, "xml_url", "application/xml", "xml")
 
 
@@ -1069,6 +1159,8 @@ async def consultar_openpay_directo(
     import httpx, base64
 
     org     = request.state.org
+    if not _t22_acceso_pago(request, db, payment_id, org):   # tanda 22
+        return JSONResponse({"status": "not_found"}, status_code=404)
     payment = db.execute(text("""
         SELECT id, status, openpay_transaction_id, colegiado_id, organization_id, amount
         FROM payments
