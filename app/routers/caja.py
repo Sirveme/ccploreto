@@ -78,6 +78,14 @@ from app.utils.sesion_api import exigir_roles as _t22_exigir_roles
 _T22_ROLES_CONSULTA = ("cajero", "secretaria", "tesorero", "admin", "sote", "decano")
 _T22_CONSULTA = Depends(_t22_exigir_roles(*_T22_ROLES_CONSULTA))
 
+# ── Tanda 24: ACCIONES de Caja → freno de rol en el decorador (401/403 JSON), ANTES de buscar ningún registro ──
+# Roles según el historial de producción (28-nov): abrir/cerrar = admin y cajero; corrección = cajero (442) y admin (27);
+# solicitar anulación = cajero (33) [+1 «editor» en ago: caso raro, queda fuera]; egreso = admin y cajero.
+_T24_CAJA = Depends(_t22_exigir_roles("cajero", "admin", "sote"))                     # abrir/cerrar caja, bingazo
+_T24_EGRESO = Depends(_t22_exigir_roles("cajero", "tesorero", "admin", "sote"))       # registrar egreso
+_T24_SOLICITUD = Depends(_t22_exigir_roles("cajero", "secretaria", "admin", "sote"))  # solicitar anulación
+_T24_CORRECCION = Depends(_t22_exigir_roles("cajero", "admin", "sote"))               # corrección de deudas
+
 
 PERU_TZ = timezone(timedelta(hours=-5))
 
@@ -1733,7 +1741,7 @@ class CerrarCajaRequest(BaseModel):
     observaciones: Optional[str] = None
 
 
-@router.post("/abrir-caja")
+@router.post("/abrir-caja", dependencies=[_T24_CAJA])
 async def abrir_caja(
     datos: AbrirCajaRequest,
     db: Session = Depends(get_db),
@@ -2010,7 +2018,7 @@ async def sesion_actual(
     }
 
 
-@router.post("/cerrar-caja/{sesion_id}")
+@router.post("/cerrar-caja/{sesion_id}", dependencies=[_T24_CAJA])
 async def cerrar_caja(
     sesion_id: int,
     datos: CerrarCajaRequest,
@@ -2243,7 +2251,7 @@ async def listar_sesiones(
 # EGRESOS
 # ============================================================
 
-@router.post("/egreso")
+@router.post("/egreso", dependencies=[_T24_EGRESO])
 async def registrar_egreso(
     datos: EgresoRequest,
     centro_costo_id: int = Query(1),
@@ -2845,7 +2853,7 @@ async def anular_cobro(
         }
 
 
-@router.post("/solicitar-anulacion")
+@router.post("/solicitar-anulacion", dependencies=[_T24_SOLICITUD])
 async def solicitar_anulacion(
     request: Request,
     db: Session = Depends(get_db),
@@ -3395,7 +3403,7 @@ async def correccion_deudas_colegiado(
     } for d in deudas])
 
 
-@router.post("/correccion/aplicar")
+@router.post("/correccion/aplicar", dependencies=[_T24_CORRECCION])
 async def correccion_aplicar(
     request: Request,
     member: Member = Depends(get_current_member),
@@ -3830,7 +3838,7 @@ class BingazoManualRequest(BaseModel):
     colegiado_id: int
 
 
-@router.post("/bingazo/activar")
+@router.post("/bingazo/activar", dependencies=[_T24_CAJA])
 async def bingazo_activar(
     body: BingazoActivarRequest,
     db: Session = Depends(get_db),
@@ -3860,7 +3868,7 @@ async def bingazo_estado(
     return svc.obtener_estado_colegiado(colegiado_id, año=año)
 
 
-@router.post("/bingazo/asignacion/{asignacion_id}/entregar")
+@router.post("/bingazo/asignacion/{asignacion_id}/entregar", dependencies=[_T24_CAJA])
 async def bingazo_entregar(
     asignacion_id: int,
     body: BingazoEntregarRequest,
@@ -3872,7 +3880,7 @@ async def bingazo_entregar(
     return svc.entregar_obligatorios(asignacion_id, rango=body.rango, entregados=body.entregados)
 
 
-@router.post("/bingazo/asignacion/{asignacion_id}/pedir-adicionales")
+@router.post("/bingazo/asignacion/{asignacion_id}/pedir-adicionales", dependencies=[_T24_CAJA])
 async def bingazo_pedir_adicionales(
     asignacion_id: int,
     body: BingazoAdicionalesRequest,
@@ -3884,7 +3892,7 @@ async def bingazo_pedir_adicionales(
     return svc.pedir_adicionales(asignacion_id, body.cantidad, rango=body.rango)
 
 
-@router.post("/bingazo/asignacion/{asignacion_id}/devolver-adicionales")
+@router.post("/bingazo/asignacion/{asignacion_id}/devolver-adicionales", dependencies=[_T24_CAJA])
 async def bingazo_devolver(
     asignacion_id: int,
     body: BingazoAdicionalesRequest,
@@ -3896,7 +3904,7 @@ async def bingazo_devolver(
     return svc.devolver_adicionales(asignacion_id, body.cantidad)
 
 
-@router.post("/bingazo/evento/{evento_id}/voluntario")
+@router.post("/bingazo/evento/{evento_id}/voluntario", dependencies=[_T24_CAJA])
 async def bingazo_voluntario(
     evento_id: int,
     body: BingazoVoluntarioRequest,
@@ -3908,7 +3916,7 @@ async def bingazo_voluntario(
     return svc.asignar_voluntario(evento_id, body.colegiado_id, body.cartones, body.rango)
 
 
-@router.post("/bingazo/evento/{evento_id}/asignar-manual")
+@router.post("/bingazo/evento/{evento_id}/asignar-manual", dependencies=[_T24_CAJA])
 async def bingazo_asignar_manual(
     evento_id: int,
     body: BingazoManualRequest,
