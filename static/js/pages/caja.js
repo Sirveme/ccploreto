@@ -322,6 +322,122 @@ async function cargarResumen() {
 
 
 /* ══════════════════════════════════════════════════
+   TANDA 23 — MODO «SOLO CONSULTAR» (CAJA CERRADA)
+   Para cajero, secretaria, tesorero, admin, sote y decano: oculta la ventana
+   «Abrir Caja» sin abrir caja. Mientras dure, NINGUNA operación sale del
+   navegador: todo pedido a /api/ que no sea GET se corta aquí (un solo punto,
+   cubre cobrar, anular, egresos, altas, bingazo y lo que se agregue). El
+   servidor sigue mandando: las consultas exigen sesión y rol (tanda 22).
+   Excepción (decisión de Duilio): las ANULACIONES no exigen caja abierta,
+   así que anular-cobro y solicitar-anulacion pasan (el servidor exige su rol).
+   Al mostrar de nuevo «Abrir Caja» el modo termina (para poder abrirla).
+   Incluye el reenvío de comprobantes desde el historial (enlace público).
+   ══════════════════════════════════════════════════ */
+const _T23_ROLES_CONSULTA = ['cajero', 'secretaria', 'tesorero', 'admin', 'sote', 'decano'];
+let _t23Consulta = false;
+const _t23FetchReal = window.fetch.bind(window);
+const _T23_MSG = 'Modo consulta: abre la caja para registrar operaciones';
+const _T23_PERMITIDAS = ['/api/caja/anular-cobro', '/api/caja/solicitar-anulacion',    // anulaciones: sin caja abierta
+                         '/api/caja/cobrar/preview'];                                  // vista previa: solo calcula, no guarda
+
+window.fetch = function (input, init) {
+    if (_t23Consulta) {
+        const metodo = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
+        let ruta = typeof input === 'string' ? input : ((input && input.url) || String(input || ''));
+        if (ruta.startsWith(location.origin)) ruta = ruta.slice(location.origin.length);
+        const permitida = _T23_PERMITIDAS.includes(ruta.split('?')[0]);
+        if (metodo !== 'GET' && metodo !== 'HEAD' && ruta.startsWith('/api/') && !permitida) {
+            toast(_T23_MSG, 'err');
+            return Promise.resolve(new Response(JSON.stringify({ detail: _T23_MSG }),
+                { status: 409, headers: { 'Content-Type': 'application/json' } }));
+        }
+    }
+    return _t23FetchReal(input, init);
+};
+
+function _t23PuedeConsultar() {
+    return _T23_ROLES_CONSULTA.includes(String(window.CAJA_ROL || ''));
+}
+
+function _t23MostrarBotonConsulta() {          // se llama al mostrar «Abrir Caja»
+    _t23SalirConsulta();
+    const b = document.getElementById('btnSoloConsultar');
+    if (b) b.style.display = _t23PuedeConsultar() ? '' : 'none';
+}
+
+function entrarModoConsultaCaja() {
+    if (!_t23PuedeConsultar()) return;
+    _t23Consulta = true;
+    document.getElementById('aperturaOverlay').classList.remove('active');
+    let bar = document.getElementById('t23Banner');
+    if (!bar) {
+        bar = document.createElement('div');
+        bar.id = 't23Banner';
+        bar.setAttribute('role', 'status');
+        bar.style.cssText = 'position:sticky;top:0;z-index:2000;padding:8px 14px;font-size:13px;text-align:center;' +
+            'background:rgba(249,198,74,.15);border-bottom:1px solid rgba(249,198,74,.5);color:#f9c64a';
+        bar.innerHTML = '🔎 Modo consulta — caja cerrada. Puedes ver historial, comprobantes, sesiones y reportes. ' +
+            '<button type="button" onclick="mostrarApertura()" style="margin-left:8px;background:none;border:1px solid currentColor;' +
+            'color:inherit;border-radius:6px;padding:2px 10px;cursor:pointer">Abrir caja para cobrar</button>';
+        document.body.insertBefore(bar, document.body.firstChild);
+    }
+    bar.style.display = '';
+    const t = document.getElementById('headerTitle');
+    if (t) t.textContent = 'Caja — solo consulta';
+}
+
+function _t23SalirConsulta() {
+    _t23Consulta = false;
+    const bar = document.getElementById('t23Banner');
+    if (bar) bar.style.display = 'none';
+}
+
+/* Reenviar un comprobante desde el historial (caja abierta, cerrada o en modo consulta: solo usa GET).
+   Usa el mismo enlace público de la tanda 21; en sandbox/demo/local el texto va marcado SIMULADO. */
+async function reenviarComprobanteHistorial(paymentId, numero, monto) {
+    let url = null, simulado = _esSandbox();
+    try {
+        const r = await fetch(`${API}/comprobante/${paymentId}/enlace-publico`);
+        if (r.ok) {
+            const d = await r.json();
+            if (d.ruta) url = location.origin + d.ruta;
+            simulado = simulado || !!d.simulado;
+            if (d.numero) numero = d.numero;
+        }
+    } catch (e) { /* sin enlace: se comparte solo el texto */ }
+    numero = numero || 'Comprobante';
+    let texto = `${numero} — ${_inst().corto}\nTotal: S/ ${Number(monto || 0).toFixed(2)}`;
+    if (simulado) texto += `\n${ROTULO_SIMULADO}`;
+    const conEnlace = url ? `${texto}\nVer comprobante: ${url}` : texto;
+    const asunto = (simulado ? '[SIMULADO] ' : '') + numero + ' — ' + _inst().corto;
+    const items = [{ label: '📱 WhatsApp', value: 'wa' }, { label: '📧 Email', value: 'mail' },
+                   { label: url ? '🔗 Copiar enlace' : '🔗 Copiar texto (sin enlace público)', value: 'copiar' }];
+    if (navigator.share) items.push({ label: '📤 Compartir…', value: 'share' });
+    cajaModal.lista(`Reenviar ${numero}${simulado ? ' · SIMULADO' : ''}`, items, async (v) => {
+        if (v === 'wa') {
+            window.open('https://wa.me/?text=' + encodeURIComponent(conEnlace), '_blank', 'noopener');
+        } else if (v === 'mail') {
+            location.href = 'mailto:?subject=' + encodeURIComponent(asunto) + '&body=' + encodeURIComponent(conEnlace);
+        } else if (v === 'copiar') {
+            const valor = url ? (simulado ? `${url}\n${ROTULO_SIMULADO}` : url) : texto;
+            try { await navigator.clipboard.writeText(valor); }
+            catch (e) {
+                const ta = document.createElement('textarea');
+                ta.value = valor; document.body.appendChild(ta); ta.select();
+                try { document.execCommand('copy'); } catch (e2) { /* sin portapapeles */ }
+                document.body.removeChild(ta);
+            }
+            toast(url ? 'Enlace del comprobante copiado' : 'Sin enlace público: se copió el texto', 'ok');
+        } else if (v === 'share') {
+            const datos = { title: asunto, text: texto };
+            if (url) datos.url = url;
+            try { await navigator.share(datos); } catch (e) { /* el usuario canceló */ }
+        }
+    });
+}
+
+
+/* ══════════════════════════════════════════════════
    SESIÓN DE CAJA (apertura / cierre)
    ══════════════════════════════════════════════════ */
 async function verificarSesion() {
@@ -340,6 +456,7 @@ async function verificarSesion() {
 }
 
 function mostrarApertura() {
+    _t23MostrarBotonConsulta();   // tanda 23
     document.getElementById('aperturaOverlay').classList.add('active');
     document.getElementById('aperturaCentro').innerHTML =
         '<option value="1">Oficina Principal</option>' +
@@ -409,6 +526,7 @@ async function ejecutarApertura() {
 }
 
 function abrirCajaUI() {
+    _t23SalirConsulta();   // tanda 23
     document.getElementById('aperturaOverlay').classList.remove('active');
     document.getElementById('sesionIndicator').style.display = 'flex';
     document.getElementById('sesionInfo').textContent = `${sesion.centro_costo} · ${sesion.hora_apertura}`;
@@ -1870,6 +1988,7 @@ function renderHistorial(data) {
                 ${!esAnulado && o.anulacion_pendiente ? '<span class="hi-badge-anul" style="background:rgba(249,198,74,.15);color:#f9c64a" title="Pendiente de decisión del Administrador">Anulación solicitada</span>' : ''}
                 <span class="hi-actions">
                     ${compNum && !esAnulado ? `<button class="hi-btn-pdf" onclick="verComprobante(${o.id})" title="Ver PDF">📄</button>` : ''}
+                    ${compNum && !esAnulado ? `<button class="hi-btn-pdf" onclick="reenviarComprobanteHistorial(${o.id}, '${String(compNum).replace(/'/g, '')}', ${monto})" title="Reenviar comprobante (enlace público)">📤</button>` : ''}
                     ${!esAnulado ? (o.anulacion_pendiente
                         ? `<button class="hi-btn-anul" disabled style="opacity:.45;cursor:not-allowed" title="Hay una solicitud de anulación pendiente">✕</button>`
                         : `<button class="hi-btn-anul" onclick="mostrarAnular(${o.id},'${descLimpia.replace(/'/g, "\\'")}',${monto})">✕</button>`) : ''}

@@ -33,6 +33,10 @@
             <input type="number" id="aperturaMontoInput" class="m-input" value="0" min="0" step="0.01">
         </div>
         <button class="btn-abrir" onclick="ejecutarApertura()">Abrir Caja</button>
+        <!-- Tanda 23: consultar con la caja cerrada (lo muestra caja.js solo a los roles de consulta) -->
+        <button type="button" class="btn-abrir" id="btnSoloConsultar" onclick="entrarModoConsultaCaja()"
+                style="display:none;margin-top:10px;background:transparent;border:1px solid currentColor"
+                title="Historial, comprobantes, sesiones y reportes. Para cobrar hay que abrir caja.">🔎 Solo consultar (sin abrir caja)</button>
     </div>
 </div>
 
@@ -978,6 +982,7 @@
 <!-- Scripts -->
 <!-- Flag de permiso NC (la JS estática no renderiza Jinja; se inyecta aquí). -->
 <script>window.CAJA_PUEDE_NC = {{ 'true' if puede_emitir_nc else 'false' }};</script>
+<script>window.CAJA_ROL = {{ (member_role or '') | tojson }};   /* tanda 23 */</script>
 {% include "partials/condiciones_fracc.html" %}
 <script>window.CCPL_INST = {{ inst|tojson }};</script>
 <script src="/static/js/pages/caja.js?v={{ asset_v('js/pages/caja.js') }}"></script>

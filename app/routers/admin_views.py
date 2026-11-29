@@ -102,7 +102,7 @@ async def admin_reportes_clasico(
 ):
     """Pantalla clásica (Registro de Ventas 14.1 SUNAT / Reporte de Caja / Resumen Mensual).
     Se conserva tal cual; se llega desde el techo. Se pasa org para el título correcto."""
-    if member.role not in ("admin", "secretaria", "sote"):
+    if member.role not in ("admin", "secretaria", "sote", "tesorero", "decano"):   # tanda 23: + tesorero, decano (lectura)
         raise HTTPException(403, "Acceso restringido a administración/secretaría")
     org = getattr(request.state, "org", None)
     return templates.TemplateResponse("pages/reportes.html", {
@@ -119,7 +119,7 @@ async def admin_reporte_ventas_page(
 ):
     """Reporte de Ventas por Rango (módulo piloto Consultas/Reportes). 100% lectura.
     Rol: admin + secretaría (D5); sote = mantenedor. NO cajero (ya tiene su reporte del día)."""
-    if member.role not in ("admin", "secretaria", "sote"):
+    if member.role not in ("admin", "secretaria", "sote", "tesorero", "decano"):   # tanda 23: + tesorero, decano (lectura)
         raise HTTPException(403, "Acceso restringido a administración/secretaría")
     return templates.TemplateResponse("pages/admin/reporte_ventas.html", {
         "request": request,

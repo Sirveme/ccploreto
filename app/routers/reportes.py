@@ -433,7 +433,7 @@ async def reporte_ventas_rango(
     db: Session = Depends(get_db),
 ):
     """Reporte de ventas por rango (Vista A + Vista B + detector). JSON para pantalla."""
-    if member.role not in ("admin", "secretaria", "sote"):
+    if member.role not in ("admin", "secretaria", "sote", "tesorero", "decano"):   # tanda 23: + tesorero, decano (lectura)
         raise HTTPException(403, "Acceso restringido a administración/secretaría")
     try:
         d = _date_vr.fromisoformat(desde)
@@ -460,7 +460,7 @@ async def reporte_ventas_xlsx(
     db: Session = Depends(get_db),
 ):
     """Descarga Excel del reporte de ventas por rango (mismos filtros/guard). 100% lectura."""
-    if member.role not in ("admin", "secretaria", "sote"):
+    if member.role not in ("admin", "secretaria", "sote", "tesorero", "decano"):   # tanda 23: + tesorero, decano (lectura)
         raise HTTPException(403, "Acceso restringido a administración/secretaría")
     try:
         d = _date_vr.fromisoformat(desde); h = _date_vr.fromisoformat(hasta)
@@ -491,7 +491,7 @@ async def reporte_ventas_pdf(
     db: Session = Depends(get_db),
 ):
     """Descarga PDF del reporte de ventas por rango (mismos filtros/guard). 100% lectura."""
-    if member.role not in ("admin", "secretaria", "sote"):
+    if member.role not in ("admin", "secretaria", "sote", "tesorero", "decano"):   # tanda 23: + tesorero, decano (lectura)
         raise HTTPException(403, "Acceso restringido a administración/secretaría")
     try:
         d = _date_vr.fromisoformat(desde); h = _date_vr.fromisoformat(hasta)
