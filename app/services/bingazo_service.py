@@ -238,6 +238,19 @@ class BingazoService:
 
         deuda_oblig = self.db.query(Debt).filter(Debt.id == asig.debt_id_obligatorios).first() if asig.debt_id_obligatorios else None
         deuda_adic = self.db.query(Debt).filter(Debt.id == asig.debt_id_adicionales).first() if asig.debt_id_adicionales else None
+        # Tanda 26: deuda de «concepto reemplazado» (anulada) → se muestra la que la reemplaza (mismo colegiado,
+        # mismo concepto y periodo, no anulada). No se borra ni cambia nada: la anulada sigue en auditoría.
+        reemplaza_a = None
+        if deuda_oblig is not None and (deuda_oblig.estado_gestion == "anulada" or deuda_oblig.status == "annulled"):
+            vigente = self.db.query(Debt).filter(
+                Debt.colegiado_id == deuda_oblig.colegiado_id,
+                Debt.concepto_cobro_id == deuda_oblig.concepto_cobro_id,
+                Debt.periodo == deuda_oblig.periodo,
+                Debt.id != deuda_oblig.id,
+                Debt.estado_gestion != "anulada",
+            ).order_by(Debt.id.desc()).first()
+            if vigente is not None:
+                reemplaza_a, deuda_oblig = deuda_oblig.id, vigente
 
         return {
             "success": True,
@@ -257,6 +270,7 @@ class BingazoService:
                 "monto": float(deuda_oblig.amount),
                 "balance": float(deuda_oblig.balance),
                 "status": deuda_oblig.status,
+                "reemplaza_a": reemplaza_a,   # tanda 26: id de la deuda anulada que reemplaza (o None)
             } if deuda_oblig else None,
             "deuda_adicionales": {
                 "id": deuda_adic.id,

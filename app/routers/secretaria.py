@@ -983,10 +983,14 @@ class RegistrarPagoCuotaFraccRequest(BaseModel):
     razon_social: Optional[str] = None         # obligatorio para factura
 
 
+from app.utils.sesion_api import exigir_roles as _t26_exigir_roles   # tanda 26
+
+
 @router.get("/fraccionamiento/condiciones-vigentes")
 async def condiciones_vigentes_fracc(
     db: Session = Depends(get_db),
-    current_member: Member = Depends(require_secretaria),
+    # Tanda 26: «Condiciones vigentes» la leen los 6 roles de consulta (antes faltaba el decano).
+    current_member: Member = Depends(_t26_exigir_roles("cajero", "secretaria", "tesorero", "admin", "sote", "decano")),
 ):
     """Tanda 14 — bloque «Condiciones vigentes» (Caja, Secretaría, Refinanciar). Solo lectura.
     Valores desde _resolver_parametros_fracc + dia_vencimiento_plan (nada fijo)."""

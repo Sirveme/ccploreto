@@ -148,7 +148,8 @@ def get_seccion_detalle(db: Session, seccion, org_id=1, en_fecha=None):
     rows = db.execute(text("""
         SELECT DISTINCT ON (clave)
                clave, tipo, valor_numerico, valor_texto, valor_booleano, valor_json,
-               unidad, etiqueta, descripcion, valor_min, valor_max, editable, orden
+               unidad, etiqueta, descripcion, valor_min, valor_max, editable, orden,
+               vigencia_desde, created_by, created_at, origen, motivo
         FROM parametros_sistema
         WHERE seccion = :sec
           AND (organizacion_id = :org OR organizacion_id IS NULL)
@@ -169,6 +170,12 @@ def get_seccion_detalle(db: Session, seccion, org_id=1, en_fecha=None):
             "valor_max": float(r.valor_max) if r.valor_max is not None else None,
             "editable": bool(r.editable),
             "orden": r.orden if r.orden is not None else 0,
+            # Tanda 26: registro de quién y cuándo (la tabla ya es versionada: cada cambio es una fila nueva)
+            "vigente_desde": r.vigencia_desde.isoformat() if r.vigencia_desde else None,
+            "cambiado_por": (nombre_usuario(db, r.created_by) if r.created_by else
+                             ("valor inicial" if (r.origen or "") in ("precarga", "seed_2d") else (r.origen or None))),
+            "cambiado_en": r.created_at.isoformat() if r.created_at else None,
+            "motivo": r.motivo,
         })
     out.sort(key=lambda d: d["orden"])
     return out

@@ -84,15 +84,16 @@ def leer_seccion(
         # Se ocultan aquí para no mostrar valores editables-pero-ignorados por el lector.
         # inicial_minima_bloquea quedó OBSOLETO: la cuota inicial es de monto LIBRE
         # (el % es solo sugerencia, nunca bloquea). Se oculta para que no se toque por caso.
-        _ocultar = {"cuotas_impagas_perdida", "perdida_automatica", "inicial_minima_bloquea",
+        # Tanda 26: inicial_minima_bloquea VUELVE a verse y a regir (inicial < mínima → se rechaza si = sí).
+        _ocultar = {"cuotas_impagas_perdida", "perdida_automatica",
                     # Tanda 9: no hacen nada hoy (interés 0 sin uso; no se pide autorización a
                     # Finanzas). Ocultos de la pantalla; sus filas siguen en la base.
                     "interes_mensual_pct", "requiere_autorizacion",
                     # Tanda 10: ningún código los lee. Ocultos; sus filas siguen en la base.
                     "documentar_acuerdo", "habilidad_temporal"}
         detalle = [p for p in detalle if p.get("clave") not in _ocultar]
-        nota = ("La cuota inicial es de MONTO LIBRE: el % de inicial es solo una SUGERENCIA "
-                "informativa y nunca bloquea (no hay que cambiar la tasa por caso). "
+        nota = ("Lo que se aplica y se muestra al fraccionar sale de estos parámetros. "
+                "«Bloquear si inicial < mínimo» = Sí: la inicial menor a la mínima se rechaza. "
                 "Los umbrales de pérdida se configuran en «Condiciones y Exoneraciones».")
     return {
         "seccion": seccion,
@@ -122,6 +123,20 @@ def guardar_parametro(
         raise HTTPException(400, "Faltan 'seccion' o 'clave'")
     if seccion in SECCIONES_OCULTAS:
         raise HTTPException(400, SECCIONES_OCULTAS[seccion] + " Edita esos valores en la sección Fraccionamiento.")
+
+    # Tanda 26 (Duilio, 29-nov): LIBERTAD TOTAL del Administrador. El código no impone pisos: solo exige
+    # número ENTERO POSITIVO (desde 1). La inicial mínima en soles admite además 0 = sin piso en soles.
+    if seccion in ("fraccionamiento", "refinanciamiento") and clave in (
+            "monto_minimo", "cuota_minima", "max_cuotas", "cuota_inicial_monto_min"):
+        try:
+            _f = float(valor)
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Escriba un número entero (sin decimales).")
+        _piso = 0 if clave == "cuota_inicial_monto_min" else 1
+        if _f != int(_f) or _f < _piso:
+            raise HTTPException(400, "Escriba un número entero %s." % ("de 0 o más (0 = sin piso en soles)" if _piso == 0
+                                                                       else "positivo (desde 1)"))
+        valor = int(_f)
 
     # Conciliación de deuda: firmas 1/2/3 y roles válidos (nunca sote), coherentes entre sí.
     if seccion == "conciliacion":

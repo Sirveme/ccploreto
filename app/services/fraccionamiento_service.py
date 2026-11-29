@@ -147,10 +147,12 @@ def crear_fraccionamiento(
     # El parámetro inicial_minima_bloquea quedó obsoleto como bloqueo (el % es solo
     # sugerencia); ya no se lee aquí. Ver bloque de validación de inicial más abajo.
 
-    if not (2 <= n_cuotas <= max_cuotas):
+    # Tanda 26: sin piso propio del código. Mínimo 2 cuotas salvo que el Administrador fije un máximo de 1.
+    _min_cuotas = min(2, max(1, int(max_cuotas)))
+    if not (_min_cuotas <= n_cuotas <= max_cuotas):
         raise HTTPException(
             400,
-            f"El número de cuotas debe estar entre 2 y {max_cuotas}"
+            f"El número de cuotas debe estar entre {_min_cuotas} y {max_cuotas}"
         )
 
     # ── Verificar plan activo ──
@@ -190,6 +192,18 @@ def crear_fraccionamiento(
         )
 
     total = round(sum(float(d.balance or d.amount or 0) for d in deudas_qs), 2)
+
+    # ── Tanda 26: qué deuda entra lo deciden los Parámetros (misma regla que la pantalla) ──
+    from app.services.fraccionamiento_reglas import reglas as _t26_reglas, no_fraccionables as _t26_no, \
+        inicial_minima as _t26_ini_min
+    _t26_R = _t26_reglas(db, colegiado.organization_id)
+    _t26_fuera = _t26_no(deudas_qs, _t26_R)
+    if _t26_fuera:
+        raise HTTPException(
+            400,
+            "No se puede fraccionar: " + "; ".join(
+                "%s (%s)" % (d.concept or d.id, motivo) for d, motivo in _t26_fuera)
+        )
     if total < deuda_min:
         raise HTTPException(
             400,
@@ -202,8 +216,15 @@ def crear_fraccionamiento(
     # colegiado paga lo que puede). Si el inicial está bajo el sugerido, se registra
     # igual y se deja CONSTANCIA (DebtAction 'nota'), nunca se rechaza.
     from app.utils.cuotas_enteras import inicial_sugerida, repartir
-    minimo_inicial = inicial_sugerida(total, cuota_inicial_pct)   # sugerido (informativo), soles enteros
+    minimo_inicial = _t26_ini_min(total, _t26_R)   # tanda 26: fórmula congelada + piso absoluto (si lo hay)
     advertencia_inicial = None
+    # Tanda 26: si el Administrador fijó inicial_minima_bloquea = true, la inicial menor a la mínima SE RECHAZA.
+    if _t26_R["inicial_minima_bloquea"] and monto_cuota_inicial < minimo_inicial - 0.009:
+        raise HTTPException(
+            400,
+            f"La cuota inicial (S/ {monto_cuota_inicial:.2f}) es menor a la mínima de S/ {minimo_inicial:.2f} "
+            f"fijada en Parámetros."
+        )
     if monto_cuota_inicial < minimo_inicial - 0.009:
         advertencia_inicial = (
             f"Cuota inicial S/ {monto_cuota_inicial:.2f} por debajo del SUGERIDO "

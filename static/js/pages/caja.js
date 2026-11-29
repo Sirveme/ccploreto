@@ -4191,11 +4191,29 @@ function _bloquePlanTxt(inicial, r) {
             <div style="font-size:11px;color:#94a3b8;text-align:center">${_txtCuadre(inicial, r)}</div>`;
 }
 
+/* Tanda 26 — reglas del fraccionamiento desde Parámetros (nada fijo en la pantalla) */
+function _t26Bloquea() { return (_fraccParams || {}).inicial_minima_bloquea === true; }
+function _t26Pct() { const P = _fraccParams || {}; return P.cuota_inicial_pct != null ? Number(P.cuota_inicial_pct) : 20; }
+function _t26MinCuotas() { return Math.min(2, Math.max(1, _maxCuotasParam())); }
+function _t26TxtInicial() {
+    return _t26Bloquea() ? `Inicial mínima (${_t26Pct()}%):` : `Inicial sugerida (${_t26Pct()}%, libre):`;
+}
+function _t26NoIncluye(lista) {
+    if (!lista || !lista.length) return '';
+    return `<div style="margin-top:10px;padding:10px 12px;border:1px dashed rgba(249,198,74,.35);border-radius:10px;
+                        background:rgba(249,198,74,.05);font-size:11px;color:#f9c64a">
+                <div style="font-weight:700;margin-bottom:4px">No incluye:</div>
+                ${lista.map(d => `<div>• ${_esc(d.concept || 'Deuda')} — ${_soles(+d.balance || 0)} (${_esc(d.motivo_no_fraccionable || 'no fraccionable')})</div>`).join('')}
+            </div>`;
+}
+
 function _renderFraccSelector(deudas) {
     const wrap = document.getElementById('frac-selector-wrap');
     if (!wrap) return;
 
-    const todas    = (deudas || []).filter(d => (+d.balance || 0) > 0);
+    const _conSaldo = (deudas || []).filter(d => (+d.balance || 0) > 0);
+    const noFracc  = _conSaldo.filter(d => d.fraccionable === false);   // tanda 26: «No incluye»
+    const todas    = _conSaldo.filter(d => d.fraccionable !== false);
     const visibles = todas.filter(d => d.mostrar !== false);
     const futuras  = todas.filter(d => d.categoria === 'ordinaria_actual_futura');
 
@@ -4204,14 +4222,14 @@ function _renderFraccSelector(deudas) {
             <div style="background:rgba(99,102,241,.04);border:1px solid rgba(99,102,241,.12);
                         border-radius:12px;padding:14px;text-align:center;color:#64748b;font-size:12px">
                 Sin deudas elegibles para fraccionar.
-            </div>`;
+            </div>${_t26NoIncluye(noFracc)}`;
         return;
     }
 
     const fila = (d) => {
         // Tanda 13: arrancan TODAS marcadas (también las cuotas posteriores del año), para que el total
         // coincida con el del simulador. La cajera desmarca las que no quiera (las obligatorias no).
-        const checked  = 'checked';
+        const checked  = d.marcada === false ? '' : 'checked';   // tanda 26: «opcional» arranca desmarcada (Parámetros)
         const disabled = d.bloqueada      ? 'disabled' : '';
         const badgeOblig = d.bloqueada
             ? '<span style="background:#1e3a5f;color:#8ab4f8;padding:1px 6px;border-radius:4px;font-size:9px;margin-left:6px;font-weight:700;letter-spacing:.3px">OBLIGATORIA</span>'
@@ -4261,8 +4279,9 @@ function _renderFraccSelector(deudas) {
             <!-- Tanda 14: condiciones vigentes (desde Parámetros, vía servidor) -->
             <div id="frac-condiciones"></div>
             <div style="font-size:10px;color:#64748b;margin-bottom:10px">
-                Selecciona los conceptos a incluir. Las cuotas
-                <strong style="color:#8ab4f8">OBLIGATORIAS</strong> no se pueden desmarcar.
+                <!-- Tanda 26: todas las deudas pendientes vienen marcadas -->
+                <strong style="color:#e2e8f0">Se fraccionan todas las deudas pendientes. Desmarca las que no quieras incluir.</strong>
+                ${todas.some(d => d.bloqueada) ? '<br>Las marcadas <strong style="color:#8ab4f8">OBLIGATORIAS</strong> no se pueden quitar.' : ''}
             </div>
 
             <div style="background:#0a0d16;border:1px solid rgba(255,255,255,.05);
@@ -4272,6 +4291,8 @@ function _renderFraccSelector(deudas) {
 
             ${collapsable}
 
+            ${_t26NoIncluye(noFracc)}
+
             <div style="background:#0a0d16;border-radius:10px;padding:12px;margin-top:10px;
                         border:1px solid rgba(124,58,237,.18);display:grid;gap:8px">
                 <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
@@ -4279,7 +4300,7 @@ function _renderFraccSelector(deudas) {
                     <strong id="frac-total-seleccionado" style="color:#e2e8f0;font-size:14px">S/ 0.00</strong>
                 </div>
                 <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
-                    <span style="color:#94a3b8">Inicial sugerida (20%, libre):</span>
+                    <span id="frac-inicial-lbl" style="color:#94a3b8">${_t26TxtInicial()}</span>
                     <strong id="frac-inicial-minimo" style="color:#94a3b8">S/ 0.00</strong>
                 </div>
                 <div style="display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;font-size:12px">
@@ -4295,7 +4316,7 @@ function _renderFraccSelector(deudas) {
                 </div>
                 <div style="display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center;font-size:12px">
                     <label for="frac-num-cuotas" style="color:#94a3b8">N° de cuotas:</label>
-                    <input type="number" id="frac-num-cuotas" min="2" max="${_fraccMaxCuotas()}" value="6"
+                    <input type="number" id="frac-num-cuotas" min="${_t26MinCuotas()}" max="${_fraccMaxCuotas()}" value="6"
                         style="width:70px;padding:6px 10px;background:#1e2535;
                                border:1px solid rgba(124,58,237,.3);border-radius:8px;
                                color:#fff;font-size:13px;font-weight:700;font-family:inherit;text-align:right">
@@ -4393,9 +4414,10 @@ function _recalcFraccSel() {
     const MONTO_MIN  = (_P.monto_minimo != null) ? Number(_P.monto_minimo) : 250;
     const CUOTA_MIN  = (_P.cuota_minima != null) ? Number(_P.cuota_minima) : 100;
     const MAX_CUOTAS = (_P.max_cuotas   != null) ? Number(_P.max_cuotas)   : 12;
-    // Inicial de monto LIBRE (decisión Duilio): el 20% es SOLO SUGERENCIA, NUNCA bloquea.
-
-    const minimo = Math.ceil(seleccionado * 0.20);   // inicial sugerida en soles enteros (tanda 8)
+    // Tanda 26: la inicial sale de Parámetros (% y piso absoluto); si inicial_minima_bloquea = sí, se rechaza.
+    // Zona intocable 3: el literal 0.20 pasa al % del parámetro — AUTORIZADO por Duilio el 29-nov-2026 (hoy 20 → mismo resultado).
+    const minimo = Math.min(seleccionado, Math.max(Math.ceil(seleccionado * _t26Pct() / 100),
+                                                 Math.ceil(Number(_P.cuota_inicial_monto_min || 0))));
     const inpIni = document.getElementById('frac-inicial-actual');
     let inicial = parseFloat(inpIni.value) || 0;
 
@@ -4405,7 +4427,13 @@ function _recalcFraccSel() {
     }
 
     const saldo = Math.max(0, _fNum(seleccionado - inicial));
-    const numCuotas = parseInt(document.getElementById('frac-num-cuotas').value, 10) || 0;
+    // Tanda 26: el selector de cuotas no pasa del máximo que permiten la cuota mínima y el máximo de cuotas.
+    const _inpN = document.getElementById('frac-num-cuotas');
+    const _kMax = _maxCuotasPorMinimo(saldo, CUOTA_MIN, MAX_CUOTAS);
+    _inpN.max = String(Math.max(_t26MinCuotas(), _kMax));
+    if (_kMax >= _t26MinCuotas() && (parseInt(_inpN.value, 10) || 0) > _kMax) _inpN.value = String(_kMax);
+    const _lbl = document.getElementById('frac-inicial-lbl'); if (_lbl) _lbl.textContent = _t26TxtInicial();
+    const numCuotas = parseInt(_inpN.value, 10) || 0;
     const btn = document.getElementById('btn-fraccionar-seleccionado');
     const msg = document.getElementById('frac-mensaje');
 
@@ -4424,10 +4452,12 @@ function _recalcFraccSel() {
     }
     let _warn20 = '';
     if (inicial + 0.009 < minimo) {
-        _warn20 = `⚠ Inicial bajo el sugerido (20% = ${_soles(minimo)}) — se registra igual. `;
+        if (_t26Bloquea()) return setErr(`La inicial no puede ser menor a la mínima: ${_soles(minimo)} (Parámetros).`);
+        _warn20 = `⚠ Inicial bajo el sugerido (${_t26Pct()}% = ${_soles(minimo)}) — se registra igual. `;
     }
     if (inicial >= seleccionado)         return setWarn('El inicial cubre el total. Cobra directamente en lugar de fraccionar.');
-    if (numCuotas < 2 || numCuotas > MAX_CUOTAS) return setErr(`El número de cuotas debe estar entre 2 y ${MAX_CUOTAS}.`);
+    const _minN = _t26MinCuotas();   // tanda 26: 2, salvo que el Administrador fije un máximo de 1
+    if (numCuotas < _minN || numCuotas > MAX_CUOTAS) return setErr(`El número de cuotas debe estar entre ${_minN} y ${MAX_CUOTAS}.`);
 
     const _rep = _repartoEntero(saldo, numCuotas);
     const mensual = _rep.regular;

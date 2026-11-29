@@ -537,6 +537,10 @@ async def situacion_colegiado_caja(
 
     total = round(sum(float(d.balance or 0) for d in deudas_qs), 2)
 
+    # Tanda 26: qué se fracciona lo deciden los Parámetros (fraccionamiento_reglas); defaults = hoy.
+    from app.services.fraccionamiento_reglas import reglas as _t26_reglas, evaluar_deuda as _t26_evaluar
+    _t26_R = _t26_reglas(db, col.organization_id)
+
     deudas_list = [
         {
             "id":             d.id,
@@ -548,11 +552,14 @@ async def situacion_colegiado_caja(
             "status":         d.status,
             "estado_gestion": d.estado_gestion,
             "due_date":       d.due_date.isoformat() if d.due_date else None,
-            # zClaude-77: clasificacion para el modal de fraccionamiento
-            **clasificar_deuda_para_fraccionamiento(d),
+            # zClaude-77 / tanda 26: clasificación para el modal de fraccionamiento (desde Parámetros)
+            **_t26_evaluar(d, _t26_R),
         }
         for d in deudas_qs
     ]
+    # Tanda 26: «No incluye: … (motivo)» — deudas con saldo que las reglas dejan fuera del plan.
+    no_fraccionables = [{"id": x["id"], "concept": x["concept"], "balance": x["balance"],
+                         "motivo": x["motivo_no_fraccionable"]} for x in deudas_list if not x["fraccionable"]]
 
     # Plan activo
     plan_activo = (
@@ -600,6 +607,7 @@ async def situacion_colegiado_caja(
         "califica_fraccionamiento": califica_fracc,
         "plan_activo":              plan_activo is not None,
         "campana":                  campana,
+        "no_fraccionables":         no_fraccionables,   # tanda 26
     }
 
 

@@ -62,9 +62,27 @@
     function html(d, opts) {
         if (!d || !d.items) return '';
         const tit = (opts && opts.titulo) || 'Condiciones vigentes';
+        // Tanda 26: + reglas de qué se fracciona + todos los parámetros (quién y desde cuándo), plegados.
+        const reglas = (d.reglas || []).map(i => '<span class="cf-it">' + _esc(i.texto) + '</span>').join('<span class="cf-sep">·</span>');
+        const params = (d.parametros || []).map(p =>
+            '<tr><td style="padding:1px 8px 1px 0">' + _esc(p.etiqueta || p.clave) + '</td><td style="padding:1px 8px 1px 0;color:#e2e8f0">' +
+            _esc(_valor(p)) + '</td><td style="color:#64748b">' + _esc(p.cambiado_por ? (p.cambiado_por + (p.vigente_desde ? ' · desde ' + p.vigente_desde : '')) : (p.vigente_desde ? 'desde ' + p.vigente_desde : '')) +
+            '</td></tr>').join('');
         return '<div class="cf-box" data-cf="condiciones"><div class="cf-tit">' + _esc(tit) + '</div>' +
             d.items.map(i => '<span class="cf-it">' + _esc(i.texto) + '</span>').join('<span class="cf-sep">·</span>') +
+            (reglas ? '<div style="margin-top:3px">' + reglas + '</div>' : '') +
+            (params ? '<details style="margin-top:4px"><summary style="cursor:pointer;color:#a78bfa;font-size:11px">Todos los parámetros' +
+                (d.edita ? ' · los edita: ' + _esc(d.edita) : '') + '</summary><table style="font-size:11px;margin-top:4px">' + params + '</table></details>' : '') +
             '</div>';
+    }
+
+    function _valor(p) {   // tanda 26: valor legible de un parámetro
+        const v = p.valor;
+        if (v === true) return 'Sí'; if (v === false) return 'No';
+        if (v == null || v === '') return '—';
+        if (p.tipo === 'moneda') return soles(v);
+        if (p.tipo === 'porcentaje') return v + ' %';
+        return String(v) + (p.unidad && p.tipo !== 'texto' ? ' ' + p.unidad : '');
     }
 
     function llega(d, deuda) { return !d || (+deuda || 0) + 0.005 >= Number(d.monto_minimo || 0); }
