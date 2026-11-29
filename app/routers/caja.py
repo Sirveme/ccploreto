@@ -3232,7 +3232,7 @@ from datetime import datetime as _dt
 FECHA_CORTE_CORRECCION = _dt(2026, 4, 1)  # Solo datos anteriores a esta fecha
 
 
-@router.get("/correccion/casos")
+@router.get("/correccion/casos", dependencies=[_T22_CONSULTA])   # tanda 25
 async def correccion_listar_casos(
     tipo: str = "todos",   # inhabil_sin_deuda | habil_con_deuda_alta | mixto | todos
     page: int = 1,
@@ -3373,7 +3373,7 @@ async def correccion_listar_casos(
     )
 
 
-@router.get("/correccion/deudas/{colegiado_id}")
+@router.get("/correccion/deudas/{colegiado_id}", dependencies=[_T22_CONSULTA])   # tanda 25
 async def correccion_deudas_colegiado(
     colegiado_id: int,
     member: Member = Depends(get_current_member),
@@ -3514,7 +3514,7 @@ async def correccion_aplicar(
     })
 
 
-@router.get("/correccion/log")
+@router.get("/correccion/log", dependencies=[_T22_CONSULTA])   # tanda 25
 async def correccion_log(
     page: int = 1,
     member: Member = Depends(get_current_member),
@@ -3856,7 +3856,7 @@ async def bingazo_activar(
     )
 
 
-@router.get("/bingazo/estado/{colegiado_id}")
+@router.get("/bingazo/estado/{colegiado_id}", dependencies=[_T22_CONSULTA])   # tanda 25
 async def bingazo_estado(
     colegiado_id: int,
     año: Optional[int] = None,

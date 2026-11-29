@@ -32,6 +32,8 @@ _APRUEBA_DINERO = exigir_roles("admin", "tesorero")
 _T22_CONSULTA = Depends(exigir_roles("cajero", "secretaria", "tesorero", "admin", "sote", "decano"))
 _T22_FINANZAS_VER = Depends(exigir_roles("secretaria", "tesorero", "admin", "sote", "decano"))
 _T22_FINANZAS_CONFIG = Depends(exigir_roles("tesorero", "admin", "sote", "decano"))   # lectura
+# Tanda 25: activar el Bingazo (genera deudas) → mismos roles que el bingazo de Caja (tanda 24)
+_T25_BINGAZO = Depends(exigir_roles("cajero", "admin", "sote"))
 
 router = APIRouter(prefix="/api/finanzas", tags=["finanzas"])
 router_views = APIRouter(prefix="/finanzas", tags=["finanzas-views"])
@@ -649,7 +651,7 @@ class FinBingazoActivarRequest(BaseModel):
     fecha_limite: str   # ISO 'YYYY-MM-DD'
 
 
-@router.post("/bingazo/activar")
+@router.post("/bingazo/activar", dependencies=[_T25_BINGAZO])
 async def fin_bingazo_activar(
     body: FinBingazoActivarRequest,
     db: Session = Depends(get_db),
@@ -667,7 +669,7 @@ async def fin_bingazo_activar(
     )
 
 
-@router.get("/bingazo/estado/{colegiado_id}")
+@router.get("/bingazo/estado/{colegiado_id}", dependencies=[_T22_CONSULTA])   # tanda 25
 async def fin_bingazo_estado(
     colegiado_id: int,
     año: Optional[int] = None,
