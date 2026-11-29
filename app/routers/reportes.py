@@ -27,6 +27,10 @@ from app.models import Payment, Organization, Colegiado
 
 router = APIRouter(prefix="/api/reportes", tags=["reportes"])
 
+# Tanda 22 B: reportes de lectura → inicio de sesión + rol (401/403 JSON). NUNCA caja abierta.
+from app.utils.sesion_api import exigir_roles as _t22_exigir_roles
+_T22_CONSULTA = Depends(_t22_exigir_roles("cajero", "secretaria", "tesorero", "admin", "sote", "decano"))
+
 PERU_TZ_OFFSET = timedelta(hours=-5)
 
 
@@ -51,7 +55,7 @@ def _rango_dia(fecha: str):
 # REGISTRO DE VENTAS (Formato 14.1 SUNAT)
 # ══════════════════════════════════════════════════════════
 
-@router.get("/registro-ventas")
+@router.get("/registro-ventas", dependencies=[_T22_CONSULTA])
 async def registro_ventas(
     mes: str,
     anio: str,
@@ -116,7 +120,7 @@ async def registro_ventas(
     return {"registros": registros, "mes": mes, "anio": anio}
 
 
-@router.get("/registro-ventas/excel")
+@router.get("/registro-ventas/excel", dependencies=[_T22_CONSULTA])
 async def registro_ventas_excel(
     mes: str,
     anio: str,
@@ -238,7 +242,7 @@ async def registro_ventas_excel(
 # REPORTE DE CAJA (por día)
 # ══════════════════════════════════════════════════════════
 
-@router.get("/reporte-caja")
+@router.get("/reporte-caja", dependencies=[_T22_CONSULTA])
 async def reporte_caja(
     fecha: str,
     centro_costo_id: Optional[int] = None,
@@ -275,7 +279,7 @@ async def reporte_caja(
     return {"operaciones": operaciones, "fecha": fecha}
 
 
-@router.get("/reporte-caja/excel")
+@router.get("/reporte-caja/excel", dependencies=[_T22_CONSULTA])
 async def reporte_caja_excel(
     fecha: str,
     centro_costo_id: Optional[int] = None,
@@ -354,7 +358,7 @@ async def reporte_caja_excel(
 # RESUMEN MENSUAL (día por día)
 # ══════════════════════════════════════════════════════════
 
-@router.get("/resumen-mensual")
+@router.get("/resumen-mensual", dependencies=[_T22_CONSULTA])
 async def resumen_mensual(
     mes: str,
     anio: str,
@@ -399,7 +403,7 @@ async def resumen_mensual(
 # EXPORTAR DÍA (para botón en caja.html)
 # ══════════════════════════════════════════════════════════
 
-@router.get("/exportar-dia")
+@router.get("/exportar-dia", dependencies=[_T22_CONSULTA])
 async def exportar_dia(
     fecha: str,
     db: Session = Depends(get_db),

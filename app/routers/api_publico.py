@@ -175,7 +175,8 @@ async def consulta_reactivarse(
     return JSONResponse({
         "encontrado":       True,
         "nombre":           col.apellidos_nombres or "—",
-        "dni":              col.dni or "—",
+        # Tanda 22 B: ruta pública → solo los últimos 3 dígitos del DNI (las deudas se mantienen)
+        "dni":              ("*" * max(len(col.dni) - 3, 0) + col.dni[-3:]) if col.dni else "—",
         "matricula":        col.codigo_matricula,
         "condicion":        col.condicion or "inhabil",
         "deuda_total":      round(deuda_total, 2),

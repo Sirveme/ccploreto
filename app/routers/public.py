@@ -110,8 +110,12 @@ async def landing_colegiado(
     """
     
     # Buscar colegiado por matrícula
+    # Tanda 22 B: solo colegiados de la organización del host
+    _org = getattr(request.state, "org", None) or {}
+    _org_id = _org.get("id") if isinstance(_org, dict) else getattr(_org, "id", None)
     colegiado = db.query(Colegiado).filter(
-        Colegiado.codigo_matricula == matricula
+        Colegiado.codigo_matricula == matricula,
+        Colegiado.organization_id == _org_id,
     ).first()
     
     # Si no encuentra, intentar variantes (con/sin guión)
@@ -120,13 +124,15 @@ async def landing_colegiado(
             # Probar: 10201 -> 10-201
             matricula_con_guion = f"{matricula[:2]}-{matricula[2:]}"
             colegiado = db.query(Colegiado).filter(
-                Colegiado.codigo_matricula == matricula_con_guion
+                Colegiado.codigo_matricula == matricula_con_guion,
+                Colegiado.organization_id == _org_id,
             ).first()
         elif '-' in matricula:
             # Probar: 10-201 -> 10201
             matricula_sin_guion = matricula.replace('-', '')
             colegiado = db.query(Colegiado).filter(
-                Colegiado.codigo_matricula == matricula_sin_guion
+                Colegiado.codigo_matricula == matricula_sin_guion,
+                Colegiado.organization_id == _org_id,
             ).first()
     
     if not colegiado:
@@ -137,11 +143,19 @@ async def landing_colegiado(
         Organization.id == colegiado.organization_id
     ).first()
     
+    # Tanda 22 B: LISTA BLANCA — la página pública muestra solo lo mismo que la consulta de habilidad
+    # (nombre, matrícula, condición). Los demás campos que lee la plantilla van vacíos y sus bloques no se pintan.
+    from types import SimpleNamespace as _SN
+    _CAMPOS_VACIOS = ("cargo", "centro_trabajo", "direccion", "email", "especialidad", "experiencia_laboral",
+                      "facebook", "fecha_colegiatura", "fecha_titulo", "foto_url", "grado_academico", "instagram",
+                      "linkedin", "sitio_web", "situacion_laboral", "sobre_mi", "telefono", "tipo_sangre", "universidad")
+    publico = _SN(apellidos_nombres=colegiado.apellidos_nombres, codigo_matricula=colegiado.codigo_matricula,
+                  condicion=colegiado.condicion, es_habil=colegiado.es_habil, **{c: None for c in _CAMPOS_VACIOS})
     return templates.TemplateResponse(
         "pages/landing_profesional.html",
         {
             "request": request,
-            "colegiado": colegiado,
+            "colegiado": publico,
             "organization": organization,
             "es_habil": colegiado.es_habil
         }

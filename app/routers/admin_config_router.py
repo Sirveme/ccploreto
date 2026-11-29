@@ -24,6 +24,8 @@ router = APIRouter(prefix="/api/admin", tags=["admin-config"])
 
 # Configuración del colegio: solo admin y sote.
 _ADMIN = exigir_roles("admin", "sote")
+# Tanda 22 B: LECTURA de configuración y métricas → admin, sote y decano (escribir sigue siendo _ADMIN)
+_T22_ADMIN_VER = exigir_roles("admin", "sote", "decano")
 
 # Archivos que sube la pantalla /admin/config (admin-config.html: uploadFile('...')).
 _TIPOS_UPLOAD = ("logo", "logo_cert", "firma_decano", "firma_secretario")
@@ -58,7 +60,7 @@ async def get_current_admin(request, db: Session):
 # ENDPOINT: Obtener Métricas (para Agente Consejero)
 # ============================================================
 
-@router.get("/metricas")
+@router.get("/metricas", dependencies=[Depends(_T22_ADMIN_VER)])
 async def get_metricas(
     db: Session = Depends(get_db)
 ):
@@ -142,7 +144,7 @@ async def get_metricas(
 # ENDPOINT: Obtener Configuración
 # ============================================================
 
-@router.get("/config")
+@router.get("/config", dependencies=[Depends(_T22_ADMIN_VER)])
 async def get_config(
     db: Session = Depends(get_db)
 ):
@@ -292,7 +294,7 @@ async def upload_file(
 # ENDPOINT: Obtener Estadísticas del Dashboard
 # ============================================================
 
-@router.get("/stats")
+@router.get("/stats", dependencies=[Depends(_T22_ADMIN_VER)])
 async def get_stats(
     db: Session = Depends(get_db)
 ):

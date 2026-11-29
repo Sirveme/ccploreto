@@ -174,8 +174,7 @@ async def consultar_deuda(
             "codigo_matricula":  colegiado.codigo_matricula,
             "apellidos_nombres": colegiado.apellidos_nombres,
             "condicion":         colegiado.condicion,
-            "email":             colegiado.email,
-            "telefono":          colegiado.telefono,
+            # Tanda 22 B: sin email ni teléfono (ruta pública; nadie los usaba)
         },
         "deuda":     deuda_info,
         "beneficio": beneficio,
@@ -978,7 +977,7 @@ async def validar_pago_colegiado(
 # ==========================================
 """Este endpoint actúa como proxy para descargar el PDF de un comprobante desde facturalo.pro, utilizando las credenciales almacenadas en la configuración de facturación de la organización."""
 
-@router.get("/comprobante/{comprobante_id}/pdf")
+@router.get("/comprobante/{comprobante_id}/pdf", dependencies=[Depends(exigir_roles("cajero", "secretaria", "tesorero", "admin", "sote", "decano"))])
 async def descargar_comprobante_pdf(
     comprobante_id: str,
     request: Request,

@@ -513,16 +513,27 @@ async def terminos_condiciones(request: Request):
         "org": getattr(request.state, 'org', None),
     })
 
+# Tanda 22 B: páginas con inicio de sesión + rol (sin sesión → 302 a "/"; rol ajeno → 403). NUNCA caja abierta.
+from fastapi import HTTPException as _T22HTTPException
+from app.routers.dashboard import get_current_member as _t22_gcm
+_T22_ROLES_CONSULTA = ("cajero", "secretaria", "tesorero", "admin", "sote", "decano")
+_T22_ROLES_FINANZAS = ("secretaria", "tesorero", "admin", "sote", "decano")
+
 @app.get("/admin/comprobantes")
-async def admin_comprobantes(request: Request, db: Session = Depends(get_db)):
+async def admin_comprobantes(request: Request, db: Session = Depends(get_db), member=Depends(_t22_gcm)):
+    if member.role not in _T22_ROLES_CONSULTA:
+        raise _T22HTTPException(403, "Acceso restringido")
     org = db.query(Organization).filter(Organization.id == 1).first()
-    return templates.TemplateResponse("admin_comprobantes.html", {"request": request, "org": org})
+    # Tanda 22 B: la plantilla vive en pages/ (con "admin_comprobantes.html" la página daba 500)
+    return templates.TemplateResponse("pages/admin_comprobantes.html", {"request": request, "org": org})
 
 # /admin/reportes y /admin/reportes/clasico viven en admin_views.py (con guard de rol).
 
 
 @app.get("/tesoreria")
-async def tesoreria_page(request: Request):
+async def tesoreria_page(request: Request, member=Depends(_t22_gcm)):
+    if member.role not in _T22_ROLES_FINANZAS:
+        raise _T22HTTPException(403, "Acceso restringido")
     return templates.TemplateResponse("dashboard_finanzas.html", {"request": request})
 
 @app.get("/portal/inactivo")

@@ -28,6 +28,10 @@ from app.utils.sesion_api import exigir_roles
 
 # Aprueban dinero: admin y tesorero (sote NO firma dinero).
 _APRUEBA_DINERO = exigir_roles("admin", "tesorero")
+# Tanda 22 B: lecturas → inicio de sesión + rol (401/403 JSON). NUNCA caja abierta.
+_T22_CONSULTA = Depends(exigir_roles("cajero", "secretaria", "tesorero", "admin", "sote", "decano"))
+_T22_FINANZAS_VER = Depends(exigir_roles("secretaria", "tesorero", "admin", "sote", "decano"))
+_T22_FINANZAS_CONFIG = Depends(exigir_roles("tesorero", "admin", "sote", "decano"))   # lectura
 
 router = APIRouter(prefix="/api/finanzas", tags=["finanzas"])
 router_views = APIRouter(prefix="/finanzas", tags=["finanzas-views"])
@@ -60,7 +64,7 @@ def _get_config(db: Session) -> dict:
 # RESUMEN
 # ═══════════════════════════════════════
 
-@router.get("/resumen")
+@router.get("/resumen", dependencies=[_T22_FINANZAS_VER])
 async def resumen_finanzas(db: Session = Depends(get_db)):
     """Dashboard principal: KPIs del día y mes."""
     from app.services.politicas_financieras import generar_resumen_financiero
@@ -71,7 +75,7 @@ async def resumen_finanzas(db: Session = Depends(get_db)):
 # CAJAS
 # ═══════════════════════════════════════
 
-@router.get("/cajas")
+@router.get("/cajas", dependencies=[_T22_FINANZAS_VER])
 async def listar_cajas(db: Session = Depends(get_db)):
     """Estado de todas las cajas."""
     org = _org_id()
@@ -116,7 +120,7 @@ class SolicitudAutorizacion(BaseModel):
     documentos: list = []
 
 
-@router.get("/autorizaciones")
+@router.get("/autorizaciones", dependencies=[_T22_FINANZAS_VER])
 async def listar_autorizaciones(
     estado: str = "pendiente",
     limit: int = 20,
@@ -197,7 +201,7 @@ class FraccionamientoRequest(BaseModel):
     notas: str = ""
 
 
-@router.get("/fraccionamiento/simular")
+@router.get("/fraccionamiento/simular", dependencies=[_T22_CONSULTA])
 async def simular_fraccion(
     colegiado_id: int,
     db: Session = Depends(get_db),
@@ -342,7 +346,7 @@ async def crear_fraccionamiento(
 # CONFIGURACIÓN
 # ═══════════════════════════════════════
 
-@router.get("/config")
+@router.get("/config", dependencies=[_T22_FINANZAS_CONFIG])
 async def obtener_config(db: Session = Depends(get_db)):
     """Obtiene configuración financiera actual."""
     return _get_config(db)
@@ -378,7 +382,7 @@ async def guardar_config(
 # REPORTES
 # ═══════════════════════════════════════
 
-@router.get("/reportes/{tipo}")
+@router.get("/reportes/{tipo}", dependencies=[_T22_FINANZAS_VER])
 async def generar_reporte(
     tipo: str,
     desde: Optional[str] = None,
@@ -498,7 +502,7 @@ async def ws_finanzas(websocket: WebSocket):
 
 
 
-@router.get("/situacion/{colegiado_id}")
+@router.get("/situacion/{colegiado_id}", dependencies=[_T22_CONSULTA])
 async def situacion_colegiado_caja(
     colegiado_id: int,
     db: Session = Depends(get_db),

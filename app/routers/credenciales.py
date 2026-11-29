@@ -30,6 +30,9 @@ ROLES_EMISION = ("emisor_carnes", "secretaria", "admin", "decano")
 # + superusuarios. Morelia (emisor_carnes) NO ingresa stock: solo consume al emitir/desechar.
 ROLES_STOCK   = ("admin_stock", "admin", "decano")
 ROLES_LOCK    = ("admin", "decano")   # desbloquean/bloquean la edición de la plantilla
+# Tanda 22 B: la vista previa por id correlativo exige inicio de sesión + rol de emisión (o sote).
+from app.utils.sesion_api import exigir_roles as _t22_exigir_roles
+_T22_PREVIEW = Depends(_t22_exigir_roles(*ROLES_EMISION, "sote"))
 
 
 def _template_activo(db: Session, org_id):
@@ -82,7 +85,7 @@ def _pdf_response(pdf_bytes, colegiado, version, issuance_id=None):
     return StreamingResponse(iter([pdf_bytes]), media_type="application/pdf", headers=headers)
 
 
-@router.get("/preview/{colegiado_id}", response_class=HTMLResponse)
+@router.get("/preview/{colegiado_id}", response_class=HTMLResponse, dependencies=[_T22_PREVIEW])
 async def preview_credencial(
     colegiado_id: int,
     request: Request,
