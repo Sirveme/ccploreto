@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Posibles vitalicios</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #0f1117; color: #e2e8f0; }
+  main { max-width: 1180px; margin: 0 auto; padding: 20px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .nota { color: #94a3b8; font-size: 12px; margin-bottom: 12px; line-height: 1.5; }
+  .aviso { background: rgba(245,158,11,.10); border: 1px solid rgba(245,158,11,.4); color: #fcd34d; border-radius: 8px;
+           padding: 9px 12px; font-size: 12.5px; margin: 10px 0 14px; line-height: 1.5; }
+  .barra { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; font-size: 12.5px; }
+  select, label { font-size: 12.5px; }
+  select { background: #1e2028; color: #e2e8f0; border: 1px solid rgba(255,255,255,.15); border-radius: 6px; padding: 5px 8px; }
+  a.b { padding: 5px 12px; border-radius: 6px; background: #1e3a8a; color: #e0e7ff; text-decoration: none; font-size: 12px; }
+  .kpis { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+  .kpi { background: #181a20; border: 1px solid rgba(255,255,255,.07); border-radius: 8px; padding: 8px 12px; min-width: 150px; }
+  .kpi small { display: block; color: #94a3b8; font-size: 10.5px; text-transform: uppercase; letter-spacing: .04em; }
+  .kpi b { font-size: 16px; font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid rgba(255,255,255,.07); }
+  th { color: #94a3b8; font-weight: 600; position: sticky; top: 0; background: #0f1117; }
+  .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .vacio { color: #64748b; font-size: 12px; padding: 10px 0; }
+  .reg { font-size: 11.5px; color: #94a3b8; margin-top: 16px; line-height: 1.6; }
+  .si { color: #6ee7b7; } .no { color: #fca5a5; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Posibles vitalicios</h1>
+  <div class="nota">Colegiados que <b>no</b> son vitalicios y cumplen el criterio. <b>Solo consulta:</b> nadie se declara
+    vitalicio desde aquí ni de forma automática; la declaración sigue siendo manual (Secretaría). No se condona ninguna deuda.
+    El criterio y los números se editan en Parámetros › Vitalicio (admin y sote).</div>
+  <div class="barra">
+    <label for="crit">Criterio:</label>
+    <select id="crit" aria-label="Criterio">
+      <option value="">(el activo)</option>
+      <option value="anios_colegiatura">Años desde la fecha de colegiatura</option>
+      <option value="aportaciones">Mínimo de aportaciones pagadas</option>
+      <option value="anios_sin_deuda">Años y sin deuda pendiente al cumplirlos</option>
+    </select>
+    <label><input type="checkbox" id="solo-deuda"> Solo con deuda</label>
+    <a class="b" id="csv" href="/api/vitalicios/posibles.csv">Exportar CSV</a>
+  </div>
+  <div class="nota" id="crit-txt"></div>
+  <div class="aviso" id="aviso-hist"></div>
+  <div class="kpis" id="kpis"></div>
+  <div id="tabla"><div class="vacio">Cargando…</div></div>
+  <div class="reg" id="registro"></div>
+</main>
+<script>
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const sol = (n) => 'S/ ' + Number(n || 0).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const COND = { habil: 'Hábil', inhabil: 'Inhábil', suspendido: 'Suspendido' };
+  let datos = null;
+
+  function pintar() {
+    if (!datos) return;
+    const solo = $('solo-deuda').checked;
+    const filas = datos.filas.filter((f) => !solo || f.deuda_total > 0.005);
+    const cot = datos.exige_cotizacion_efectiva;
+    const r = datos.resumen;
+    $('kpis').innerHTML =
+      '<div class="kpi"><small>Cumplen</small><b>' + r.cumplen + '</b></div>' +
+      '<div class="kpi"><small>Con deuda</small><b>' + r.con_deuda + '</b></div>' +
+      '<div class="kpi"><small>Deuda de ellos</small><b>' + sol(r.monto_deuda) + '</b></div>' +
+      '<div class="kpi"><small>Deuda posterior al cumplimiento</small><b>' + sol(r.deuda_posterior) + '</b></div>';
+    if (!filas.length) { $('tabla').innerHTML = '<div class="vacio">Nadie cumple este criterio' + (solo ? ' con deuda' : '') + '.</div>'; return; }
+    $('tabla').innerHTML = '<table><thead><tr><th>Matrícula</th><th>Nombre</th><th>Condición</th><th>Colegiatura</th>' +
+      '<th class="n">Años</th><th>Cumplió</th><th class="n">Aportaciones</th><th class="n">Deuda total</th>' +
+      '<th class="n">Anterior</th><th class="n">Posterior</th><th class="n">Plan activo</th>' + (cot ? '<th>Cotización</th>' : '') +
+      '</tr></thead><tbody>' + filas.map((f) => '<tr><td>' + esc(f.matricula) + '</td><td>' + esc(f.nombre) + '</td><td>' +
+        esc(COND[f.condicion] || f.condicion) + '</td><td>' + esc(f.fecha_colegiatura) + '</td><td class="n">' + f.anios +
+        '</td><td>' + esc(f.cumple_el || '—') + '</td><td class="n">' + f.aportaciones + '</td><td class="n">' + sol(f.deuda_total) +
+        '</td><td class="n">' + sol(f.deuda_antes) + '</td><td class="n">' + sol(f.deuda_despues) + '</td><td class="n">' +
+        (f.saldo_plan > 0.005 ? sol(f.saldo_plan) : '—') + '</td>' +
+        (cot ? '<td class="' + (f.cumple_cotizacion ? 'si">Cumple' : 'no">No cumple') + '</td>' : '') + '</tr>').join('') +
+      '</tbody></table>';
+  }
+
+  async function cargar() {
+    const c = $('crit').value;
+    const qs = c ? ('?criterio=' + encodeURIComponent(c)) : '';
+    $('csv').href = '/api/vitalicios/posibles.csv' + qs;
+    $('tabla').innerHTML = '<div class="vacio">Cargando…</div>';
+    const r = await fetch('/api/vitalicios/posibles' + qs, { credentials: 'same-origin' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { $('tabla').innerHTML = '<div class="vacio">' + esc(j.detail || 'No se pudo cargar.') + '</div>'; return; }
+    datos = j;
+    const activo = j.criterio === j.criterio_activo;
+    $('crit-txt').innerHTML = 'Criterio ' + (activo ? '<b>activo</b>' : '<b>de comparación</b> (el activo no cambia)') + ': ' +
+      esc(j.criterio_texto) + (j.criterio === 'aportaciones' ? ' (' + j.aportaciones_minimas + ' meses)' : ' (' + j.anios_requeridos + ' años)') +
+      (j.exige_cotizacion_efectiva ? ' · exige cotización efectiva (sin deuda al declarar)' : '') + ' · al ' + esc(j.hoy) + '.' +
+      (j.sql_listo ? '' : ' Valores por defecto: falta el SQL de la tanda 32 para editarlos.');
+    $('aviso-hist').textContent = j.aviso_historial;
+    $('registro').innerHTML = (j.registro || []).length
+      ? 'Parámetros vigentes · ' + j.registro.map((x) => esc(x.etiqueta || x.clave) + ': <b>' + esc(x.valor) + '</b> (' +
+          esc(x.cambiado_por || '—') + (x.cambiado_en ? ', ' + esc(String(x.cambiado_en).slice(0, 16).replace('T', ' ')) : '') + ')').join(' · ')
+      : '';
+    pintar();
+  }
+  $('crit').addEventListener('change', cargar);
+  $('solo-deuda').addEventListener('change', pintar);
+  cargar();
+})();
+</script>
+</body>
+</html>

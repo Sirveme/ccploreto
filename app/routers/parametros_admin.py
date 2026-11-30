@@ -155,6 +155,15 @@ def guardar_parametro(
                 raise HTTPException(400, "Escriba un año entero (por ejemplo 2019).")
             valor = int(_a)
 
+    # Tanda 32: Vitalicio — criterio de la lista, años, aportaciones y cotización. «Condonar deuda posterior» no se
+    # puede poner en Sí (sin lógica de condonación). La declaración sigue siendo manual.
+    if seccion == "vitalicio":
+        from app.services.vitalicio_service import validar_parametro as _t32_validar
+        try:
+            valor = _t32_validar(clave, valor)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
     # Conciliación de deuda: firmas 1/2/3 y roles válidos (nunca sote), coherentes entre sí.
     if seccion == "conciliacion":
         from app.services.conciliacion_deuda_service import validar_parametro

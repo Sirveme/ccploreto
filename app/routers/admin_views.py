@@ -235,3 +235,44 @@ async def admin_acuerdo007_page(
     if member.role not in ("admin", "tesorero", "sote"):
         raise HTTPException(403, "Acceso restringido a administración y tesorería")
     return templates.TemplateResponse("pages/admin/acuerdo007.html", {"request": request, "role": member.role})
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# Tanda 32 — «Posibles vitalicios» (solo consulta). La declaración sigue siendo MANUAL; no condona nada.
+# ════════════════════════════════════════════════════════════════════════════
+from app.utils.sesion_api import exigir_roles as _t32_exigir_roles
+
+_T32_ROLES = ("admin", "sote", "decano")
+
+
+@router.get("/admin/vitalicios", response_class=HTMLResponse)
+async def admin_vitalicios_page(
+    request: Request,
+    member: Member = Depends(get_current_member),
+):
+    if member.role not in _T32_ROLES:
+        raise HTTPException(403, "Acceso restringido a administración, soporte y decanato")
+    return templates.TemplateResponse("pages/admin/vitalicios.html", {"request": request, "role": member.role})
+
+
+@router.get("/api/vitalicios/posibles")
+def api_posibles_vitalicios(
+    criterio: str = None,
+    member: Member = Depends(_t32_exigir_roles(*_T32_ROLES)),
+    db: Session = Depends(get_db),
+):
+    from app.services.vitalicio_service import posibles_vitalicios
+    return posibles_vitalicios(db, member.organization_id or 1, criterio=criterio)
+
+
+@router.get("/api/vitalicios/posibles.csv")
+def api_posibles_vitalicios_csv(
+    criterio: str = None,
+    member: Member = Depends(_t32_exigir_roles(*_T32_ROLES)),
+    db: Session = Depends(get_db),
+):
+    from fastapi.responses import Response
+    from app.services.vitalicio_service import csv_posibles, posibles_vitalicios
+    datos = posibles_vitalicios(db, member.organization_id or 1, criterio=criterio)
+    return Response(content=("﻿" + csv_posibles(datos)).encode("utf-8"), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="posibles_vitalicios_%s.csv"' % datos["hoy"]})
