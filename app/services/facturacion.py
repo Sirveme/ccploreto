@@ -874,8 +874,14 @@ class FacturacionService:
 
             grupos = {}
             orden = []
+            # Tanda 33: la cuota inicial de un plan («Cuota 0 Fraccionamiento FRACC-AAAA-NNNN») sale como
+            # «CUOTA INICIAL — FRACCIONAMIENTO FRACC-AAAA-NNNN», con el código completo y sin el mes.
+            _t33_inicial = re.compile(r'^\s*cuota\s+0\s+fraccionamiento\s+(\S+)\s*$', re.IGNORECASE)
             for deuda in deudas_pagadas:
                 concepto_orig = deuda.concept or "Cuota ordinaria"
+                _m33 = _t33_inicial.match(concepto_orig)
+                if _m33:
+                    concepto_orig = "Cuota inicial — Fraccionamiento %s" % _m33.group(1)
                 clave = _clave_agrupacion(concepto_orig)
                 if clave not in grupos:
                     nombre_grupo = _sin_periodos(concepto_orig)
@@ -886,7 +892,7 @@ class FacturacionService:
                 # históricas), así que se detecta por el nombre del concepto.
                 if "bingazo" in (concepto_orig or "").lower():
                     grupos[clave]["es_bingazo"] = True
-                if deuda.periodo:
+                if deuda.periodo and not _m33:
                     grupos[clave]["periodos"].append(deuda.periodo)
                 _monto_item = applied_map.get(deuda.id)
                 if _monto_item is None:
@@ -894,7 +900,7 @@ class FacturacionService:
                 grupos[clave]["monto_total"] += _monto_item
                 # Guardar (periodo, monto) por deuda: permite sub-agrupar por monto
                 # unitario real conservando los meses de cada sub-grupo.
-                grupos[clave].setdefault("pares", []).append((deuda.periodo, _monto_item))
+                grupos[clave].setdefault("pares", []).append((None if _m33 else deuda.periodo, _monto_item))   # tanda 33: sin mes
 
             # Construir lista unificada de descriptores de ítem.
             # Primero los grupos de deudas, luego los conceptos sin Debt

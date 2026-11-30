@@ -280,9 +280,13 @@ async def deudas_completas(
         raise HTTPException(404, detail="Colegiado no encontrado")
 
     # Todas las deudas (excluir condonada/compensada ya resueltas)
+    # Tanda 33: las ANULADAS o REEMPLAZADAS no van en «2026» ni en «Hasta 2025»: solo en Auditoría
+    # (/api/secretaria/anuladas/{id}, con la nota «Reemplazada por …»). No se borra ni modifica nada.
     deudas = db.query(Debt).filter(
         Debt.colegiado_id == colegiado_id,
         ~Debt.estado_gestion.in_(["compensada"]),
+        ~Debt.status.in_(T33_STATUS_ANULADA),
+        ~func.coalesce(Debt.estado_gestion, "").in_(T33_GESTION_ANULADA),
     ).order_by(Debt.periodo.asc()).all()
 
     # ── Último log de audit_log_finanzas por deuda (una sola query) ──
@@ -3568,6 +3572,80 @@ def require_auditoria(current_member: Member = Depends(get_current_member)):
     if current_member.role not in ROLES_AUDITORIA:
         raise HTTPException(status_code=403, detail="Acceso restringido a admin/sote")
     return current_member
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# Tanda 33 — Deudas anuladas o reemplazadas: SOLO en Auditoría (admin/sote), con la nota
+# «Reemplazada por <concepto vigente>». Solo lectura: no borra ni modifica nada.
+# No hay columna que enlace la anulada con su reemplazo; se deduce así (de más a menos seguro):
+#   1) pérdida de fraccionamiento: la deuda «Saldo por pérdida …» del mismo plan (fraccionamiento_id_origen);
+#   2) anulación por unificación/desglose/reemplazo (motivo o gestión 'reemplazada'): deuda VIGENTE del mismo
+#      colegiado, mismo concepto de cobro y mismo año;
+#   3) si no se encuentra: «Anulada: <motivo>».
+# ════════════════════════════════════════════════════════════════════════════
+T33_STATUS_ANULADA = ("annulled", "cancelled")
+T33_GESTION_ANULADA = ("anulada", "reemplazada")
+_T33_PALABRAS_REEMPLAZO = ("unificac", "desglose", "reemplaz", "sustitu", "misma obligac")
+
+
+def _t33_es_anulada(d) -> bool:
+    return (d.status or "") in T33_STATUS_ANULADA or (d.estado_gestion or "") in T33_GESTION_ANULADA
+
+
+def t33_anuladas_con_nota(db: Session, colegiado_id: int) -> list:
+    # SQL directo: motivo_anulacion, anulada_at y fraccionamiento_id_origen no están mapeados en el modelo ORM.
+    todas = db.execute(text("""
+        SELECT id, concept, periodo, amount, status, estado_gestion, debt_type, concepto_cobro_id,
+               motivo_anulacion, anulada_at, fraccionamiento_id_origen, fraccionamiento_id
+        FROM debts WHERE colegiado_id = :c ORDER BY periodo NULLS LAST, id"""), {"c": colegiado_id}).fetchall()
+    vivas = [d for d in todas if not _t33_es_anulada(d)]
+    out = []
+    for d in todas:
+        if not _t33_es_anulada(d):
+            continue
+        motivo = (d.motivo_anulacion or "").strip()
+        reemplazos = []
+        plan = d.fraccionamiento_id_origen or ((d.debt_type or "") == "fraccionamiento" and d.fraccionamiento_id)
+        if plan:   # originales (fraccionamiento_id_origen) y cuotas espejo (fraccionamiento_id) de un plan perdido
+            reemplazos = [v for v in vivas if v.fraccionamiento_id_origen == plan
+                          and (v.debt_type or "") == "saldo_perdida_fraccionamiento"]
+        texto = (motivo + " " + (d.estado_gestion or "")).lower()
+        if not reemplazos and any(p in texto for p in _T33_PALABRAS_REEMPLAZO):
+            anio = str(d.periodo or "")[:4]
+            if d.concepto_cobro_id:
+                reemplazos = [v for v in vivas if v.concepto_cobro_id == d.concepto_cobro_id
+                              and anio and str(v.periodo or "")[:4] == anio]
+            if not reemplazos and d.debt_type:     # sin concepto de cobro (p. ej. desglose): mismo tipo y año
+                reemplazos = [v for v in vivas if (v.debt_type or "") == d.debt_type
+                              and anio and str(v.periodo or "")[:4] == anio]
+        if reemplazos:
+            nombres = []
+            for v in reemplazos:
+                if v.concept and v.concept not in nombres:
+                    nombres.append(v.concept)
+            nota = "Reemplazada por " + nombres[0] + (" (y %d más)" % (len(reemplazos) - 1) if len(reemplazos) > 1 else "")
+        else:
+            nota = "Anulada" + (": " + motivo if motivo else "")
+        out.append({
+            "id": d.id, "concept": d.concept, "periodo": d.periodo or "", "amount": float(d.amount or 0),
+            "status": d.status, "estado_gestion": d.estado_gestion,
+            "anulada_at": a_lima(d.anulada_at) if d.anulada_at else None,
+            "motivo": motivo or None, "nota": nota,
+            "reemplazo_ids": [v.id for v in reemplazos],
+        })
+    return out
+
+
+@router.get("/anuladas/{colegiado_id}")
+async def deudas_anuladas(
+    colegiado_id: int,
+    db: Session = Depends(get_db),
+    current_member: Member = Depends(require_auditoria),
+):
+    """Tanda 33: deudas anuladas o reemplazadas del colegiado (solo Auditoría: admin/sote). Solo lectura."""
+    if not db.query(Colegiado.id).filter(Colegiado.id == colegiado_id).first():
+        raise HTTPException(404, detail="Colegiado no encontrado")
+    return {"colegiado_id": colegiado_id, "anuladas": t33_anuladas_con_nota(db, colegiado_id)}
 
 
 @router.get("/auditoria/{colegiado_id}")

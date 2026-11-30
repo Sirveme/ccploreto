@@ -141,7 +141,7 @@ def generar_cronograma_pdf(fracc, colegiado, cuotas: List) -> bytes:
             Paragraph(_money(fracc.cuota_inicial), estilo_body),
         ],
         [
-            Paragraph("<b>Saldo a fraccionar:</b>", estilo_label),
+            Paragraph("<b>Saldo a pagar en cuotas:</b>", estilo_label),   # tanda 33
             Paragraph(_money(fracc.saldo_a_fraccionar), estilo_body),
             Paragraph("<b>Cuotas mensuales:</b>", estilo_label),
             Paragraph(_texto_cuotas(cuotas, fracc), estilo_body),
