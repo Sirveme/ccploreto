@@ -43,6 +43,7 @@ ROLES_POSIBLES = ("decano", "admin", "tesorero")      # sote NUNCA firma dinero
 ROLES_POR_DEFECTO = "decano,admin,tesorero"
 FIRMAS_POR_DEFECTO = 2
 TOLERANCIA = 0.005
+MIN_FIRMAS_PERDIDA = 2        # tanda 31: valor POR DEFECTO de conciliacion.firmas_minimas_perdida (editable en Parámetros)
 
 
 class ErrorConciliacion(Exception):
@@ -135,7 +136,31 @@ def get_config(db: Session, org_id: int = 1) -> dict:
     firmas = min(3, max(1, firmas))
     if not roles:
         roles = normalizar_roles(ROLES_POR_DEFECTO)
-    return {"firmas_requeridas": firmas, "roles_firmantes": roles}
+    # Tanda 31: mínimo de firmas de un acta que declara la pérdida de un plan (parámetro; por defecto 2).
+    try:
+        min_perdida = int(float(PS.get_param(db, "conciliacion", "firmas_minimas_perdida", org_id=org_id,
+                                             default=MIN_FIRMAS_PERDIDA)))
+    except Exception:
+        min_perdida = MIN_FIRMAS_PERDIDA
+    min_perdida = min(3, max(1, min_perdida))
+    return {"firmas_requeridas": firmas, "roles_firmantes": roles, "firmas_minimas_perdida": min_perdida}
+
+
+def firmas_para_perdida(cfg: dict) -> int:
+    """Firmas que exige un acta que declara la pérdida: el mayor entre el general y el mínimo para pérdida."""
+    return max(int(cfg["firmas_requeridas"]), int(cfg.get("firmas_minimas_perdida") or MIN_FIRMAS_PERDIDA))
+
+
+def registro_firmas_perdida(db: Session, org_id: int = 1) -> dict:
+    """Quién y cuándo fijó el mínimo de firmas para pérdida (None si sigue el valor por defecto, sin fila)."""
+    try:
+        from app.services import parametros_service as PS
+        for d in PS.get_seccion_detalle(db, "conciliacion", org_id=org_id) or []:
+            if d.get("clave") == "firmas_minimas_perdida":
+                return {"cambiado_por": d.get("cambiado_por"), "cambiado_en": d.get("cambiado_en")}
+    except Exception:
+        pass
+    return None
 
 
 def validar_parametro(db: Session, clave: str, valor, org_id: int = 1):
@@ -158,10 +183,22 @@ def validar_parametro(db: Session, clave: str, valor, org_id: int = 1):
         roles = normalizar_roles(valor)
         if not roles:
             raise ValueError("Debe quedar al menos un rol firmante (decano, admin o tesorero).")
-        if len(roles) < cfg["firmas_requeridas"]:
+        necesarias = max(cfg["firmas_requeridas"], cfg["firmas_minimas_perdida"])
+        if len(roles) < necesarias:
             raise ValueError("Hay %d firmas requeridas: se necesitan al menos %d roles firmantes."
-                             % (cfg["firmas_requeridas"], cfg["firmas_requeridas"]))
+                             % (necesarias, necesarias))
         return ",".join(roles)
+    if clave == "firmas_minimas_perdida":
+        try:
+            n = float(valor)
+        except (TypeError, ValueError):
+            raise ValueError("El mínimo de firmas para declarar la pérdida debe ser 1, 2 o 3.")
+        if n not in (1, 2, 3):
+            raise ValueError("El mínimo de firmas para declarar la pérdida debe ser 1, 2 o 3.")
+        if int(n) > len(cfg["roles_firmantes"]):
+            raise ValueError("No se pueden pedir %d firmas con solo %d rol(es) firmante(s): cada firma es de un rol distinto."
+                             % (int(n), len(cfg["roles_firmantes"])))
+        return int(n)
     raise ValueError("Parámetro de conciliación desconocido: %s" % clave)
 
 
@@ -274,36 +311,168 @@ def _colegiado(db: Session, colegiado_id: int):
     return col
 
 
-def _validar_conciliable(det: dict, monto_fijado: float):
+def _validar_conciliable(det: dict, monto_fijado: float, plan: dict = None, declarar_perdida: bool = False):
     if det["plan_activo"]:
-        raise ErrorConciliacion(
-            "Este colegiado tiene un plan de fraccionamiento activo. La conciliación con plan activo "
-            "todavía no está disponible: primero complete, refinancie o cierre el plan.", 409)
+        if not declarar_perdida:
+            numero = (plan or {}).get("numero") or "del colegiado"
+            raise ErrorConciliacion(
+                "Este colegiado tiene un plan de fraccionamiento activo. Para conciliar hay que marcar "
+                "«Declarar perdido el plan %s como parte de esta conciliación»: la pérdida y el ajuste se aplican "
+                "juntos cuando se completan las firmas." % numero, 409)
+        if not plan or not plan.get("puede_declarar"):
+            raise ErrorConciliacion("No se puede declarar la pérdida del plan en esta acta: %s"
+                                    % "; ".join((plan or {}).get("motivos") or ["plan no disponible"]), 409)
+    elif declarar_perdida:
+        raise ErrorConciliacion("El colegiado ya no tiene un plan activo: desmarque «Declarar perdido el plan».", 409)
     if monto_fijado is None or float(monto_fijado) < 0:
         raise ErrorConciliacion("El monto fijado no puede ser negativo.")
-    if abs(_r2(monto_fijado) - det["total"]) <= TOLERANCIA:
+    if not declarar_perdida and abs(_r2(monto_fijado) - det["total"]) <= TOLERANCIA:
         raise ErrorConciliacion("El monto fijado es igual a la deuda actual (S/ %.2f): no hay nada que conciliar." % det["total"])
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# Tanda 31 — Conciliación con plan activo: declarar la pérdida en la MISMA acta
+#   · casilla explícita; firmas: el mayor entre el parámetro general y conciliacion.firmas_minimas_perdida
+#     (editable por admin y sote; por defecto 2); con 2 o más, personas y roles distintos;
+#   · UNA transacción: pérdida (núcleo de pérdida con commit=False) + ajuste + habilidad (el motor decide);
+#   · el monto fijado se aplica sobre la deuda TRAS la pérdida; lo pagado no se toca;
+#   · respeta fraccionamiento.perdida_habilitada; planes del lote migrado: solo por acta, caso por caso.
+# ════════════════════════════════════════════════════════════════════════════
+class _Desactualizada(Exception):
+    """La situación cambió entre la propuesta y la firma: el acta se cierra como 'desactualizada'."""
+
+
+def perdida_habilitada(db: Session, org_id: int = 1) -> bool:
+    try:
+        from app.services import parametros_service as PS
+        return bool(PS.get_param(db, "fraccionamiento", "perdida_habilitada", org_id=org_id, default=False))
+    except Exception:
+        return False
+
+
+def sql_t31_listo(db: Session) -> bool:
+    """Columnas de la tanda 31 en actas_conciliacion (sql/zClaude-t31-actas-perdida.sql)."""
+    try:
+        return db.execute(text("""SELECT 1 FROM information_schema.columns
+                                  WHERE table_name = 'actas_conciliacion' AND column_name = 'deuda_perdida_id'""")).first() is not None
+    except Exception:
+        return False
+
+
+def _planes_activos(db: Session, colegiado_id: int) -> list:
+    return db.execute(text("""SELECT id, numero_solicitud FROM fraccionamientos
+                              WHERE colegiado_id = :c AND estado = 'activo' ORDER BY id"""), {"c": colegiado_id}).fetchall()
+
+
+def foto_plan(db: Session, fracc_id: int) -> dict:
+    """Resumen del plan (mismo cálculo que el núcleo de pérdida): lo que se muestra antes de firmar."""
+    from app.services.fraccionamiento_perdida_service import _datos_perdida
+    fr, originales, impagas, pagado, saldo = _datos_perdida(db, fracc_id)
+    cu = db.execute(text("""SELECT count(*) AS n,
+                                   count(*) FILTER (WHERE coalesce(pagada, FALSE)) AS p,
+                                   coalesce(sum(monto) FILTER (WHERE coalesce(pagada, FALSE)), 0) AS mp
+                            FROM fraccionamiento_cuotas WHERE fraccionamiento_id = :f"""), {"f": fracc_id}).fetchone()
+    pend = [x for x in impagas if x["pendiente"] > TOLERANCIA]
+    return {
+        "fraccionamiento_id": fr.id, "numero": fr.numero_solicitud, "estado": fr.estado,
+        "total_plan": _r2(fr.deuda_total_original), "saldo_plan": _r2(fr.saldo_pendiente),
+        "cuotas_total": int(cu.n or 0), "cuotas_pagadas": int(cu.p or 0), "monto_cuotas_pagadas": _r2(cu.mp),
+        "cuotas_pendientes": len(pend), "monto_pendiente": _r2(saldo),
+        "cuotas_vencidas": sum(1 for x in pend if x["vencida"]),
+        "ya_pagado": _r2(pagado), "deuda_nueva": _r2(saldo),
+        "originales_enlazadas": len(originales),
+        "lote_migrado": (fr.distinct_venc or 0) <= 1,
+    }
+
+
+def plan_para_acta(db: Session, col, det: dict):
+    """Si el colegiado tiene plan activo: resumen del plan y si la casilla se puede marcar (con los motivos)."""
+    if not det.get("plan_activo"):
+        return None
+    cfg = get_config(db, col.organization_id or 1)
+    info = {"fraccionamiento_id": None, "numero": None, "puede_declarar": False, "motivos": [],
+            "advertencias": [], "resumen": None,
+            "firmas_requeridas": firmas_para_perdida(cfg),
+            "firmas_registro": registro_firmas_perdida(db, col.organization_id or 1)}
+    planes = _planes_activos(db, col.id)
+    if len(planes) != 1:
+        info["motivos"].append("Tiene %d planes activos (%s): la casilla admite un solo plan; se resuelve aparte."
+                               % (len(planes), ", ".join(p.numero_solicitud or str(p.id) for p in planes)))
+        return info
+    fid = planes[0].id
+    from app.services.fraccionamiento_perdida_service import previsualizar_perdida
+    pv = previsualizar_perdida(db, fid, desde_acta=True)
+    info.update(fraccionamiento_id=fid, numero=pv["numero_solicitud"], resumen=foto_plan(db, fid))
+    if pv["puede_declarar"]:
+        info["advertencias"] += pv["advertencias"]
+    else:
+        info["motivos"] += pv["advertencias"]
+    r = info["resumen"]
+    if r["lote_migrado"] or not r["originales_enlazadas"]:
+        info["advertencias"].append(
+            "Plan del lote migrado o sin sus deudas originales enlazadas: su pérdida solo se declara por acta, caso por "
+            "caso; la deuda final queda fijada por las firmas.")
+    if not perdida_habilitada(db, col.organization_id or 1):
+        info["motivos"].append("La pérdida de fraccionamiento está deshabilitada por decisión del Colegio "
+                               "(Parámetros › Fraccionamiento).")
+    if not sql_t31_listo(db):
+        info["motivos"].append("Falta ejecutar el SQL de la tanda 31 (zClaude-t31-actas-perdida.sql).")
+    info["puede_declarar"] = not info["motivos"]
+    return info
+
+
+def _perdida_y_ajuste(db: Session, col, det: dict, monto_fijado: float, fracc_id, etiqueta: str,
+                      motivo: str, user_id=None, deuda_tras_esperada=None) -> dict:
+    """Pérdida del plan (si fracc_id) + ajuste del acta, SIN commit. La habilidad la decide el motor al final (en _aplicar).
+    Si `deuda_tras_esperada` no coincide con la deuda tras la pérdida, lanza _Desactualizada (el llamador deshace)."""
+    perdida = None
+    det2 = det
+    if fracc_id:
+        from app.services.fraccionamiento_perdida_service import FraccPerdidoError, marcar_fracc_perdido_core
+        try:
+            perdida = marcar_fracc_perdido_core(db, fracc_id, motivo, user_id, reevaluar_habilidad=False,
+                                                commit=False, desde_acta=True)
+        except FraccPerdidoError as e:
+            raise ErrorConciliacion(e.detail, e.status_code)
+        db.expire_all()
+        col = _colegiado(db, col.id)
+        det2 = _detalle_deuda(db, col.id, col.organization_id)
+        if det2["plan_activo"]:
+            raise ErrorConciliacion("Después de declarar la pérdida el colegiado sigue con un plan activo. No se aplicó nada.", 409)
+        if deuda_tras_esperada is not None and abs(det2["total"] - _r2(deuda_tras_esperada)) > TOLERANCIA:
+            raise _Desactualizada("La deuda tras la pérdida cambió desde que se propuso el acta: era S/ %.2f y ahora es S/ %.2f."
+                                  % (float(deuda_tras_esperada), det2["total"]))
+    r = _aplicar(db, col, det2, monto_fijado, etiqueta, user_id=user_id)
+    r.update(deuda_con_plan=det["total"], deuda_tras_perdida=det2["total"], perdida=perdida)
+    return r
 
 
 # ════════════════════════════════════════════════════════════════════════════
 # B4. Vista previa (solo lectura: aplica dentro de un savepoint y lo deshace)
 # ════════════════════════════════════════════════════════════════════════════
-def previsualizar(db: Session, colegiado_id: int, monto_fijado: float) -> dict:
+def previsualizar(db: Session, colegiado_id: int, monto_fijado: float, declarar_perdida: bool = False, user_id=None) -> dict:
     col = _colegiado(db, colegiado_id)
     det = _detalle_deuda(db, col.id, col.organization_id)
+    plan = plan_para_acta(db, col, det)
     base = {"colegiado_id": col.id, "nombre": col.apellidos_nombres, "matricula": col.codigo_matricula,
             "deuda_actual": det["total"], "condicion_actual": col.condicion,
-            "tiene_plan_activo": bool(det["plan_activo"])}
-    _validar_conciliable(det, monto_fijado)
+            "tiene_plan_activo": bool(det["plan_activo"]), "plan": plan, "declara_perdida": bool(declarar_perdida)}
+    _validar_conciliable(det, monto_fijado, plan, declarar_perdida)
+    fid = plan["fraccionamiento_id"] if (declarar_perdida and plan) else None
     sp = db.begin_nested()
     try:
-        r = _aplicar(db, col, det, float(monto_fijado), "vista previa")
+        r = _perdida_y_ajuste(db, col, det, float(monto_fijado), fid, "vista previa", "vista previa", user_id=user_id)
     finally:
         sp.rollback()
         db.expire_all()
+    base_deuda = r["deuda_tras_perdida"]
+    if declarar_perdida:
+        cfg = get_config(db, col.organization_id or 1)
+        base["firmas_requeridas"] = firmas_para_perdida(cfg)
     base.update({
-        "monto_fijado": _r2(monto_fijado), "diferencia": _r2(float(monto_fijado) - det["total"]),
-        "sentido": "baja" if float(monto_fijado) < det["total"] else "alza",
+        "deuda_tras_perdida": base_deuda,
+        "monto_fijado": _r2(monto_fijado), "diferencia": _r2(float(monto_fijado) - base_deuda),
+        "sentido": "baja" if float(monto_fijado) < base_deuda else "alza",
         "deudas": r["deudas"], "deuda_despues": r["deuda_despues"],
         "condicion_antes": r["condicion_antes"], "condicion_despues": r["condicion_despues"],
         "cambia_condicion": r["condicion_antes"] != r["condicion_despues"],
@@ -338,18 +507,59 @@ def _ejecutar(db: Session, acta, user_id) -> dict:
     det = _detalle_deuda(db, col.id, col.organization_id)
     ahora = datetime.now(TZ_PERU)
     motivo_no = None
-    if det["plan_activo"]:
+    declara = bool(getattr(acta, "declara_perdida", False))
+    if declara:
+        # Tanda 31: revalidar todo antes de tocar nada.
+        fid = acta.fraccionamiento_id
+        foto = (acta.perdida_resumen or {}).get("plan") or {}
+        planes = [p.id for p in _planes_activos(db, col.id)]
+        if not perdida_habilitada(db, col.organization_id or 1):
+            motivo_no = "La pérdida de fraccionamiento quedó deshabilitada (Parámetros › Fraccionamiento)."
+        elif planes != [fid]:
+            motivo_no = "El plan %s ya no es el único plan activo del colegiado." % (foto.get("numero") or fid)
+        else:
+            ahora_foto = foto_plan(db, fid)
+            if any(abs(float(ahora_foto[k]) - float(foto.get(k, -1))) > TOLERANCIA
+                   for k in ("cuotas_pagadas", "cuotas_pendientes", "monto_pendiente", "ya_pagado")):
+                motivo_no = ("El plan %s cambió desde que se propuso el acta (pagos o cuotas): pagadas %s → %s, "
+                             "pendiente S/ %.2f → S/ %.2f." % (foto.get("numero"), foto.get("cuotas_pagadas"),
+                             ahora_foto["cuotas_pagadas"], float(foto.get("monto_pendiente") or 0), ahora_foto["monto_pendiente"]))
+            elif abs(det["total"] - _r2(acta.deuda_anterior)) > TOLERANCIA:
+                motivo_no = ("La deuda cambió desde que se propuso el acta: era S/ %.2f y ahora es S/ %.2f."
+                             % (float(acta.deuda_anterior), det["total"]))
+    elif det["plan_activo"]:
         motivo_no = "El colegiado tiene ahora un plan de fraccionamiento activo."
     elif abs(det["total"] - _r2(acta.deuda_anterior)) > TOLERANCIA:
         motivo_no = ("La deuda cambió desde que se propuso el acta: era S/ %.2f y ahora es S/ %.2f."
                      % (float(acta.deuda_anterior), det["total"]))
+    if declara and not motivo_no:
+        sp = db.begin_nested()
+        try:
+            r = _perdida_y_ajuste(db, col, det, float(acta.monto_fijado), acta.fraccionamiento_id, acta.numero,
+                                  "Acta %s: %s" % (acta.numero, acta.motivo), user_id=user_id,
+                                  deuda_tras_esperada=acta.deuda_tras_perdida)
+            sp.commit()
+        except _Desactualizada as e:
+            sp.rollback()
+            db.expire_all()
+            motivo_no = str(e)
     if motivo_no:
         db.execute(text("""UPDATE actas_conciliacion SET estado='desactualizada', motivo_cierre=:m,
                            deuda_al_ejecutar=:d, cerrada_at=:a WHERE id=:id"""),
                    {"m": motivo_no, "d": det["total"], "a": ahora, "id": acta.id})
         return {"estado": "desactualizada", "mensaje": motivo_no + " El acta no se ejecutó; hay que crear una nueva."}
 
-    r = _aplicar(db, col, det, float(acta.monto_fijado), acta.numero, user_id=user_id)
+    if declara:
+        p = r["perdida"] or {}
+        resumen = dict(acta.perdida_resumen or {})
+        resumen["ejecucion"] = {"deuda_perdida_id": p.get("deuda_perdida_id"), "monto_deuda_perdida": p.get("monto_deuda_perdida"),
+                                "ya_pagado": p.get("ya_pagado"), "originales_cerradas": len(p.get("originales_cerradas") or []),
+                                "cuotas_cerradas": len(p.get("cuotas_cerradas") or []),
+                                "deuda_tras_perdida": r["deuda_tras_perdida"]}
+        db.execute(text("""UPDATE actas_conciliacion SET deuda_perdida_id=:dp, perdida_resumen=CAST(:pr AS jsonb) WHERE id=:id"""),
+                   {"dp": p.get("deuda_perdida_id"), "pr": json.dumps(resumen, ensure_ascii=False, default=str), "id": acta.id})
+    else:
+        r = _aplicar(db, col, det, float(acta.monto_fijado), acta.numero, user_id=user_id)
     db.execute(text("""
         UPDATE actas_conciliacion SET estado='ejecutada', detalle_ejecutado=CAST(:det AS jsonb),
                condicion_despues=:cd, deuda_al_ejecutar=:dae, deuda_despues=:dd, debt_ajuste_id=:aj, cerrada_at=:a
@@ -360,17 +570,33 @@ def _ejecutar(db: Session, acta, user_id) -> dict:
             "mensaje": "Acta %s ejecutada: la deuda quedó en S/ %.2f." % (acta.numero, r["deuda_despues"])}
 
 
-def crear_acta(db: Session, member, colegiado_id: int, monto_fijado: float, motivo: str, documento_url=None) -> dict:
-    """Crea el acta (cuenta como primera firma). Si basta una firma, se ejecuta de inmediato."""
+def crear_acta(db: Session, member, colegiado_id: int, monto_fijado: float, motivo: str, documento_url=None,
+               declarar_perdida: bool = False, fraccionamiento_id=None) -> dict:
+    """Crea el acta (cuenta como primera firma). Si basta una firma, se ejecuta de inmediato.
+    Tanda 31: con declarar_perdida, el acta declara además la pérdida del plan activo (mínimo 2 firmas)."""
     cfg = get_config(db, member.organization_id or 1)
     rol = _exigir_firmante(member, cfg["roles_firmantes"])
     motivo = (motivo or "").strip()
     if len(motivo) < 10:
         raise ErrorConciliacion("El motivo es obligatorio (mínimo 10 caracteres).")
+    declarar_perdida = bool(declarar_perdida)
+    firmas = cfg["firmas_requeridas"]
+    if declarar_perdida:
+        firmas = firmas_para_perdida(cfg)
+        if len(cfg["roles_firmantes"]) < firmas:
+            raise ErrorConciliacion("Declarar la pérdida exige %d firmas de roles distintos y hoy solo firman: %s."
+                                    % (firmas, ", ".join(cfg["roles_firmantes"])), 409)
     try:
         col = _colegiado(db, colegiado_id)
         det = _detalle_deuda(db, col.id, col.organization_id)
-        _validar_conciliable(det, monto_fijado)
+        plan = plan_para_acta(db, col, det)
+        _validar_conciliable(det, monto_fijado, plan, declarar_perdida)
+        fid = None
+        if declarar_perdida:
+            fid = plan["fraccionamiento_id"]
+            if fraccionamiento_id is None or int(fraccionamiento_id) != int(fid):
+                raise ErrorConciliacion("El plan activo del colegiado es %s y no coincide con el de la vista previa. "
+                                        "Vuelva a ver la vista previa." % plan["numero"], 409)
         if db.execute(text("SELECT 1 FROM actas_conciliacion WHERE colegiado_id=:c AND estado='pendiente'"),
                       {"c": col.id}).fetchone():
             raise ErrorConciliacion("Este colegiado ya tiene un acta pendiente de firma.", 409)
@@ -378,7 +604,8 @@ def crear_acta(db: Session, member, colegiado_id: int, monto_fijado: float, moti
         # Vista previa guardada en el acta (se calcula y se deshace)
         sp = db.begin_nested()
         try:
-            prev = _aplicar(db, col, det, float(monto_fijado), "vista previa")
+            prev = _perdida_y_ajuste(db, col, det, float(monto_fijado), fid, "vista previa", "vista previa",
+                                     user_id=getattr(member, "user_id", None))
         finally:
             sp.rollback()
             db.expire_all()
@@ -386,25 +613,35 @@ def crear_acta(db: Session, member, colegiado_id: int, monto_fijado: float, moti
 
         numero = _siguiente_numero(db, col.organization_id)
         fijado = _r2(monto_fijado)
+        base_deuda = prev["deuda_tras_perdida"]
+        params = {"org": col.organization_id, "col": col.id, "num": numero, "ant": det["total"], "fij": fijado,
+                  "dif": _r2(fijado - base_deuda), "sen": "baja" if fijado < base_deuda else "alza",
+                  "mot": motivo, "doc": documento_url, "fr": firmas,
+                  "rf": ",".join(cfg["roles_firmantes"]),
+                  "det": json.dumps(prev["deudas"], ensure_ascii=False, default=str),
+                  "ca": prev["condicion_antes"], "cp": prev["condicion_despues"], "por": member.id}
+        extra_cols, extra_vals = "", ""
+        if declarar_perdida:
+            extra_cols = ", declara_perdida, fraccionamiento_id, perdida_resumen, deuda_tras_perdida"
+            extra_vals = ", TRUE, :fid, CAST(:pres AS jsonb), :dtp"
+            params.update(fid=fid, dtp=base_deuda, pres=json.dumps(
+                {"plan": plan["resumen"], "advertencias": plan["advertencias"], "deuda_con_plan": det["total"]},
+                ensure_ascii=False, default=str))
         acta_id = db.execute(text("""
             INSERT INTO actas_conciliacion
               (organization_id, colegiado_id, numero, deuda_anterior, monto_fijado, diferencia, sentido,
                motivo, documento_url, firmas_requeridas, roles_firmantes, detalle_previsto,
-               condicion_antes, condicion_prevista, estado, creado_por)
+               condicion_antes, condicion_prevista, estado, creado_por""" + extra_cols + """)
             VALUES (:org, :col, :num, :ant, :fij, :dif, :sen, :mot, :doc, :fr, :rf, CAST(:det AS jsonb),
-                    :ca, :cp, 'pendiente', :por)
+                    :ca, :cp, 'pendiente', :por""" + extra_vals + """)
             RETURNING id
-        """), {"org": col.organization_id, "col": col.id, "num": numero, "ant": det["total"], "fij": fijado,
-               "dif": _r2(fijado - det["total"]), "sen": "baja" if fijado < det["total"] else "alza",
-               "mot": motivo, "doc": documento_url, "fr": cfg["firmas_requeridas"],
-               "rf": ",".join(cfg["roles_firmantes"]),
-               "det": json.dumps(prev["deudas"], ensure_ascii=False, default=str),
-               "ca": prev["condicion_antes"], "cp": prev["condicion_despues"], "por": member.id}).scalar()
+        """), params).scalar()
         db.execute(text("""INSERT INTO acta_firmas (acta_id, member_id, rol, decision, comentario)
                            VALUES (:a, :m, :r, 'aprobar', 'Crea el acta')"""), {"a": acta_id, "m": member.id, "r": rol})
 
-        res = {"estado": "pendiente", "mensaje": "Acta %s creada. Firmas: 1 de %d." % (numero, cfg["firmas_requeridas"])}
-        if cfg["firmas_requeridas"] <= 1:
+        res = {"estado": "pendiente", "mensaje": "Acta %s creada. Firmas: 1 de %d." % (numero, firmas)
+               + (" Al completarse se declara perdido el plan %s y se fija la deuda." % plan["numero"] if declarar_perdida else "")}
+        if firmas <= 1:
             acta = db.execute(text("SELECT * FROM actas_conciliacion WHERE id=:i FOR UPDATE"), {"i": acta_id}).fetchone()
             res = _ejecutar(db, acta, getattr(member, "user_id", None))
         db.commit()
@@ -480,6 +717,10 @@ def _fila_acta(a, firmas, member=None) -> dict:
         "deuda_despues": float(a.deuda_despues) if a.deuda_despues is not None else None,
         "detalle": a.detalle_ejecutado if a.estado == "ejecutada" else a.detalle_previsto,
         "motivo_cierre": a.motivo_cierre,
+        # Tanda 31 (columnas opcionales: sin el SQL no existen y el acta es una conciliación normal)
+        "declara_perdida": bool(getattr(a, "declara_perdida", False)),
+        "perdida": getattr(a, "perdida_resumen", None),
+        "deuda_tras_perdida": (float(a.deuda_tras_perdida) if getattr(a, "deuda_tras_perdida", None) is not None else None),
         "creada": a.created_at.astimezone(TZ_PERU).strftime("%d/%m/%Y %H:%M") if a.created_at else None,
         "cerrada": a.cerrada_at.astimezone(TZ_PERU).strftime("%d/%m/%Y %H:%M") if a.cerrada_at else None,
         "firmas": [{"nombre": f["nombre"], "rol": f["rol"], "decision": f["decision"], "comentario": f["comentario"],
@@ -577,6 +818,19 @@ def generar_pdf_acta(db: Session, org_id: int, acta_id: int) -> tuple:
         [P("Acta creada", LBL), P(a["creada"], VAL)],
         [P("Acta ejecutada", LBL), P(a["cerrada"], VAL)],
     ], [38 * mm, 140 * mm], cabecera=False))
+
+    if a.get("declara_perdida") and a.get("perdida"):
+        pl = (a["perdida"] or {}).get("plan") or {}
+        ej = (a["perdida"] or {}).get("ejecucion") or {}
+        el.append(Paragraph("Pérdida del plan %s (declarada en esta acta)" % (pl.get("numero") or ""), SEC))
+        el.append(caja([
+            [P("Total del plan", LBL), P(soles(pl.get("total_plan")), ITR)],
+            [P("Cuotas pagadas (no se tocan)", LBL), P("%s de %s · %s" % (pl.get("cuotas_pagadas"), pl.get("cuotas_total"), soles(pl.get("monto_cuotas_pagadas"))), ITR)],
+            [P("Cuotas pendientes", LBL), P("%s (%s vencidas) · %s" % (pl.get("cuotas_pendientes"), pl.get("cuotas_vencidas"), soles(pl.get("monto_pendiente"))), ITR)],
+            [P("Ya pagado al plan", LBL), P(soles(pl.get("ya_pagado")), ITR)],
+            [P("Deuda nueva «Saldo por pérdida»", LBL), P(soles(ej.get("monto_deuda_perdida", pl.get("deuda_nueva"))), ITR)],
+            [P("Deuda con plan → tras la pérdida", LBL), P("%s → %s" % (soles(a["deuda_anterior"]), soles(a.get("deuda_tras_perdida"))), ITR)],
+        ], [78 * mm, 100 * mm], cabecera=False))
 
     el.append(Paragraph("Deuda y condición", SEC))
     sentido = "Baja" if a["sentido"] == "baja" else "Sube"

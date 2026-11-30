@@ -245,11 +245,18 @@ def _datos_perdida(db: Session, fracc_id: int, bloquear: bool = False):
     return fr, originales, impagas, round(pagado, 2), saldo
 
 
-def _validar(fr, originales, saldo):
+def _validar(fr, originales, saldo, desde_acta=False):
+    """desde_acta (tanda 31): la pérdida la declara un ACTA DE CONCILIACIÓN con 2 firmas, que además fija la deuda.
+    Solo entonces se admiten los planes del lote migrado y los que no tienen sus deudas originales enlazadas (el acta
+    concilia la deuda caso por caso). Las demás reglas no cambian. Por defecto (botón de Secretaría): igual que antes."""
     if fr.estado == "perdido":
         raise FraccPerdidoError(409, "Este fraccionamiento ya está marcado como perdido")
     if fr.estado != "activo":
         raise FraccPerdidoError(409, f"Este fraccionamiento está {fr.estado}; solo se puede declarar pérdida de un plan activo")
+    if desde_acta:
+        if saldo <= 0.005:
+            raise FraccPerdidoError(409, "Este plan no tiene saldo por pagar: no hay pérdida que declarar.")
+        return
     if not originales:
         raise FraccPerdidoError(409,
             "Este fraccionamiento no tiene sus deudas originales enlazadas (plan del lote migrado). "
@@ -261,12 +268,12 @@ def _validar(fr, originales, saldo):
                                      "requiere conciliación antes de decidir su pérdida.")
 
 
-def previsualizar_perdida(db: Session, fracc_id: int) -> dict:
+def previsualizar_perdida(db: Session, fracc_id: int, desde_acta: bool = False) -> dict:
     """Solo lectura: qué pasaría al declarar la pérdida. Mismo cálculo que el core."""
     fr, originales, impagas, pagado, saldo = _datos_perdida(db, fracc_id)
     adv, puede = [], True
     try:
-        _validar(fr, originales, saldo)
+        _validar(fr, originales, saldo, desde_acta=desde_acta)
     except FraccPerdidoError as e:
         adv.append(e.detail)
         puede = False
@@ -293,10 +300,15 @@ def marcar_fracc_perdido_core(
     motivo: str,
     user_id,
     reevaluar_habilidad: bool = True,
+    commit: bool = True,
+    desde_acta: bool = False,
 ) -> dict:
-    """Declara la pérdida (una sola deuda). Atómico: hace commit al final o nada."""
+    """Declara la pérdida (una sola deuda). Atómico: hace commit al final o nada.
+
+    commit=False (tanda 31): no hace commit ni rollback; lo hace el llamador (el acta de conciliación, que declara la
+    pérdida y fija la deuda en UNA sola transacción). desde_acta: ver _validar. Por defecto, igual que antes."""
     fr, originales, impagas, pagado, saldo = _datos_perdida(db, fracc_id, bloquear=True)
-    _validar(fr, originales, saldo)
+    _validar(fr, originales, saldo, desde_acta=desde_acta)
     ahora = datetime.now(PERU_TZ)
     sello = "[FRACC-PERDIDO %s user%s %s]" % (fr.numero_solicitud, user_id, ahora.strftime("%d/%m/%Y %H:%M"))
     concepto = "Saldo por pérdida de fraccionamiento %s" % fr.numero_solicitud
@@ -367,9 +379,13 @@ def marcar_fracc_perdido_core(
                     col.fecha_actualizacion_condicion = ahora
                 reevaluacion = {"condicion_previa": previa, "condicion_nueva": col.condicion,
                                 "cambio": previa != col.condicion, "motivo": col.motivo_inhabilidad}
-        db.commit()
+        if commit:
+            db.commit()
+        else:
+            db.flush()
     except Exception:
-        db.rollback()
+        if commit:
+            db.rollback()
         raise
     logger.info("Fracc %s PERDIDO por user=%s: %d originales y %d cuotas cerradas; deuda %s por S/ %.2f",
                 fracc_id, user_id, len(originales), len(cerradas), nueva_id, saldo)

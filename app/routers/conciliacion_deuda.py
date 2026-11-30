@@ -52,6 +52,8 @@ class CrearActaIn(BaseModel):
     monto_fijado: float
     motivo: str
     documento_url: Optional[str] = None
+    declarar_perdida: bool = False              # tanda 31: casilla «Declarar perdido el plan …»
+    fraccionamiento_id: Optional[int] = None    # eco del plan de la vista previa (confirmación explícita)
 
 
 class FirmarIn(BaseModel):
@@ -81,12 +83,14 @@ def pdf_acta(acta_id: int, member: Member = Depends(firmante), db: Session = Dep
 
 
 @router.get("/preview")
-def preview(colegiado_id: int, monto_fijado: float,
+def preview(colegiado_id: int, monto_fijado: float, declarar_perdida: bool = False,
             member: Member = Depends(firmante), db: Session = Depends(get_db)):
-    """Vista previa: deudas a tocar, deuda antes/después y condición antes/después. No escribe."""
+    """Vista previa: deudas a tocar, deuda antes/después y condición antes/después. No escribe.
+    Tanda 31: con declarar_perdida simula también la pérdida del plan (y las firmas pasan a 2 como mínimo)."""
     try:
-        return {"ok": True, **svc.previsualizar(db, colegiado_id, monto_fijado),
-                **svc.get_config(db, _org(member))}
+        return {"ok": True, **svc.get_config(db, _org(member)),
+                **svc.previsualizar(db, colegiado_id, monto_fijado, declarar_perdida,
+                                    user_id=getattr(member, "user_id", None))}
     except svc.ErrorConciliacion as e:
         raise _http(e)
 
@@ -100,13 +104,15 @@ def deuda(colegiado_id: int, member: Member = Depends(firmante), db: Session = D
         raise HTTPException(404, "Colegiado no encontrado")
     det = svc._detalle_deuda(db, col.id, col.organization_id)
     return {"colegiado_id": col.id, "nombre": col.apellidos_nombres, "matricula": col.codigo_matricula,
-            "deuda_total": det["total"], "condicion": col.condicion, "tiene_plan_activo": bool(det["plan_activo"])}
+            "deuda_total": det["total"], "condicion": col.condicion, "tiene_plan_activo": bool(det["plan_activo"]),
+            "plan": svc.plan_para_acta(db, col, det)}
 
 
 @router.post("/actas")
 def crear(datos: CrearActaIn, member: Member = Depends(firmante), db: Session = Depends(get_db)):
     try:
-        return svc.crear_acta(db, member, datos.colegiado_id, datos.monto_fijado, datos.motivo, datos.documento_url)
+        return svc.crear_acta(db, member, datos.colegiado_id, datos.monto_fijado, datos.motivo, datos.documento_url,
+                              declarar_perdida=datos.declarar_perdida, fraccionamiento_id=datos.fraccionamiento_id)
     except svc.ErrorConciliacion as e:
         raise _http(e)
 

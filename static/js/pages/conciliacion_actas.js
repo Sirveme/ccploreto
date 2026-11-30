@@ -20,6 +20,20 @@
     clearTimeout(t._t); t._t = setTimeout(function () { t.style.display = "none"; }, tipo === "err" ? 6000 : 3500);
   }
 
+  // Tanda 31: el acta declara además la pérdida del plan → resumen del plan ANTES de firmar.
+  function planPerdida(a) {
+    if (!a.declara_perdida || !a.perdida) return "";
+    var p = a.perdida.plan || {}, ej = a.perdida.ejecucion || null;
+    return "<div class='motivo' style='border-left:3px solid #f59e0b'>" +
+      "<b>Declara perdido el plan " + esc(p.numero || "") + "</b> (" + (a.estado === "ejecutada" ? "aplicado" : "se aplica al completarse las firmas") + ")<br>" +
+      "Cuotas pagadas: " + p.cuotas_pagadas + " de " + p.cuotas_total + " · " + soles(p.monto_cuotas_pagadas) + " (no se tocan) · " +
+      "Pendientes: " + p.cuotas_pendientes + " (" + p.cuotas_vencidas + " vencidas) · " + soles(p.monto_pendiente) + "<br>" +
+      "Ya pagado: " + soles(p.ya_pagado) + " · Deuda nueva «Saldo por pérdida»: " + soles(ej ? ej.monto_deuda_perdida : p.deuda_nueva) + "<br>" +
+      "Deuda con plan " + soles(a.deuda_anterior) + " → tras la pérdida " + soles(a.deuda_tras_perdida) + " → queda " + soles(a.monto_fijado) +
+      ((a.perdida.advertencias || []).length ? "<br><span style='color:var(--text-sec)'>" + esc(a.perdida.advertencias.join(" · ")) + "</span>" : "") +
+      "</div>";
+  }
+
   function tarjeta(a) {
     var filas = (a.detalle || []).map(function (d) {
       var accion = d.accion === "anulada" ? "Se anula" : d.accion === "saldo_reducido" ? "Se reduce el saldo" : "Se crea";
@@ -42,6 +56,7 @@
       "<div class='dato'><small>Condición</small><b>" + esc(cond(a.condicion_antes)) + " → " + esc(cond(condFinal)) + "</b></div>" +
       "<div class='dato'><small>Firmas</small><b>" + a.firmas_aprobadas + " de " + a.firmas_requeridas + "</b></div></div>" +
       "<div class='motivo'>" + esc(a.motivo) + "</div>" +
+      planPerdida(a) +
       "<details><summary>" + (a.estado === "ejecutada" ? "Deudas tocadas" : "Deudas que se tocarían") + " (" + (a.detalle || []).length + ")</summary>" +
       "<div class='tabla'><table><thead><tr><th>Deuda</th><th>Qué pasa</th><th class='n'>Saldo antes</th><th class='n'>Queda</th></tr></thead><tbody>" +
       (filas || "<tr><td colspan='4' style='color:var(--text-sec)'>Sin detalle.</td></tr>") + "</tbody></table></div></details>" +
