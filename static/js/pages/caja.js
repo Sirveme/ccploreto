@@ -4250,13 +4250,14 @@ function _bloquePlanTxt(inicial, r) {
 }
 
 /* Tanda 26 — reglas del fraccionamiento desde Parámetros (nada fijo en la pantalla) */
-function _t26Bloquea() { return (_fraccParams || {}).inicial_minima_bloquea === true; }
-function _t26Pct() { const P = _fraccParams || {}; return P.cuota_inicial_pct != null ? Number(P.cuota_inicial_pct) : 20; }
-function _t26MinCuotas() { return Math.min(2, Math.max(1, _maxCuotasParam())); }
-function _t26TxtInicial() {
-    return _t26Bloquea() ? `Inicial mínima (${_t26Pct()}%):` : `Inicial sugerida (${_t26Pct()}%, libre):`;
-}
+function _t26Bloquea() { return FraccReglas.bloquea(_fraccParams || {}); }   // tanda 28: componente común
+function _t26Pct() { return FraccReglas.pct(_fraccParams || {}); }
+function _t26MinCuotas() { return FraccReglas.minCuotas(_fraccParams || {}); }
+function _t26TxtInicial() { return FraccReglas.txtInicial(_fraccParams || {}) + ':'; }
 function _t26NoIncluye(lista) {
+    return FraccReglas.htmlNoIncluye(lista, _esc, _soles);   // tanda 28: componente común
+}
+function _t26NoIncluyeAnterior(lista) {   // tanda 28: ya no se usa (queda por referencia)
     if (!lista || !lista.length) return '';
     return `<div style="margin-top:10px;padding:10px 12px;border:1px dashed rgba(249,198,74,.35);border-radius:10px;
                         background:rgba(249,198,74,.05);font-size:11px;color:#f9c64a">
@@ -4338,7 +4339,7 @@ function _renderFraccSelector(deudas) {
             <div id="frac-condiciones"></div>
             <div style="font-size:10px;color:#64748b;margin-bottom:10px">
                 <!-- Tanda 26: todas las deudas pendientes vienen marcadas -->
-                <strong style="color:#e2e8f0">Se fraccionan todas las deudas pendientes. Desmarca las que no quieras incluir.</strong>
+                <strong style="color:#e2e8f0">${FraccReglas.TEXTO_TODAS}</strong>
                 ${todas.some(d => d.bloqueada) ? '<br>Las marcadas <strong style="color:#8ab4f8">OBLIGATORIAS</strong> no se pueden quitar.' : ''}
             </div>
 
@@ -4474,8 +4475,7 @@ function _recalcFraccSel() {
     const MAX_CUOTAS = (_P.max_cuotas   != null) ? Number(_P.max_cuotas)   : 12;
     // Tanda 26: la inicial sale de Parámetros (% y piso absoluto); si inicial_minima_bloquea = sí, se rechaza.
     // Zona intocable 3: el literal 0.20 pasa al % del parámetro — AUTORIZADO por Duilio el 29-nov-2026 (hoy 20 → mismo resultado).
-    const minimo = Math.min(seleccionado, Math.max(Math.ceil(seleccionado * _t26Pct() / 100),
-                                                 Math.ceil(Number(_P.cuota_inicial_monto_min || 0))));
+    const minimo = FraccReglas.inicialMinima(seleccionado, _P);   // tanda 28: componente común
     const inpIni = document.getElementById('frac-inicial-actual');
     let inicial = parseFloat(inpIni.value) || 0;
 
@@ -4487,9 +4487,7 @@ function _recalcFraccSel() {
     const saldo = Math.max(0, _fNum(seleccionado - inicial));
     // Tanda 26: el selector de cuotas no pasa del máximo que permiten la cuota mínima y el máximo de cuotas.
     const _inpN = document.getElementById('frac-num-cuotas');
-    const _kMax = _maxCuotasPorMinimo(saldo, CUOTA_MIN, MAX_CUOTAS);
-    _inpN.max = String(Math.max(_t26MinCuotas(), _kMax));
-    if (_kMax >= _t26MinCuotas() && (parseInt(_inpN.value, 10) || 0) > _kMax) _inpN.value = String(_kMax);
+    FraccReglas.limitar(_inpN, saldo, _P);   // tanda 28: mismo límite que Secretaría (componente común)
     const _lbl = document.getElementById('frac-inicial-lbl'); if (_lbl) _lbl.textContent = _t26TxtInicial();
     const numCuotas = parseInt(_inpN.value, 10) || 0;
     const btn = document.getElementById('btn-fraccionar-seleccionado');
