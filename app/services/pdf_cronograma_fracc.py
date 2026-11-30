@@ -59,6 +59,9 @@ def generar_cronograma_pdf(fracc, colegiado, cuotas: List) -> bytes:
     :param colegiado: instancia Colegiado
     :param cuotas: lista de FraccionamientoCuota ordenadas por numero_cuota asc
     """
+    # Tanda 34: mientras la inicial no esté pagada, el plan es una PROPUESTA sin número.
+    es_propuesta = (getattr(fracc, "estado", "") or "") == "propuesta"
+    rotulo_propuesta = "PROPUESTA — pendiente de pago de la cuota inicial"
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(
         buffer,
@@ -67,7 +70,7 @@ def generar_cronograma_pdf(fracc, colegiado, cuotas: List) -> bytes:
         rightMargin=18 * mm,
         topMargin=18 * mm,
         bottomMargin=18 * mm,
-        title=f"Cronograma {fracc.numero_solicitud}",
+        title=("Cronograma — propuesta" if es_propuesta else f"Cronograma {fracc.numero_solicitud}"),
     )
 
     styles = getSampleStyleSheet()
@@ -113,12 +116,17 @@ def generar_cronograma_pdf(fracc, colegiado, cuotas: List) -> bytes:
     # ── Título ──
     story.append(Paragraph("COLEGIO DE CONTADORES PÚBLICOS DE LORETO", estilo_titulo))
     story.append(Paragraph("Cronograma de Fraccionamiento de Deuda", estilo_sub))
+    if es_propuesta:
+        story.append(Paragraph("<b>%s</b>" % rotulo_propuesta, estilo_sub))
+        story.append(Paragraph("El plan entra en vigor y recibe su número al pagarse la cuota inicial. Mientras tanto no "
+                               "modifica las deudas ni la habilidad. Si la inicial no se paga hoy, la propuesta se descarta.",
+                               estilo_body))
 
     # ── Datos del colegiado y plan ──
     datos_tabla = [
         [
             Paragraph("<b>N° de solicitud:</b>", estilo_label),
-            Paragraph(str(fracc.numero_solicitud or "—"), estilo_body),
+            Paragraph(rotulo_propuesta if es_propuesta else str(fracc.numero_solicitud or "—"), estilo_body),
             Paragraph("<b>Fecha:</b>", estilo_label),
             Paragraph(_fecha(fracc.fecha_solicitud), estilo_body),
         ],
@@ -132,7 +140,7 @@ def generar_cronograma_pdf(fracc, colegiado, cuotas: List) -> bytes:
             Paragraph("<b>DNI:</b>", estilo_label),
             Paragraph(str(colegiado.dni or "—"), estilo_body),
             Paragraph("<b>Estado:</b>", estilo_label),
-            Paragraph(str(fracc.estado or "—").upper(), estilo_body),
+            Paragraph("PROPUESTA" if es_propuesta else str(fracc.estado or "—").upper(), estilo_body),
         ],
         [
             Paragraph("<b>Deuda total:</b>", estilo_label),

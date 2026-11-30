@@ -410,7 +410,47 @@ async def deudas_completas(
         # Tanda 13: con plan activo, la ficha avisa arriba de la grilla (sus cuotas están en «Fraccionamientos»).
         "tiene_plan_activo": db.query(Fraccionamiento.id).filter(
             Fraccionamiento.colegiado_id == colegiado.id, Fraccionamiento.estado == "activo").first() is not None,
+        # Tanda 34: propuesta pendiente de la inicial (aviso en la ficha; la deuda total no suma la inicial).
+        "propuesta": _t34_info_propuesta(db, colegiado.id),
     }
+
+
+def _t34_info_propuesta(db, colegiado_id):
+    from app.services.fraccionamiento_propuesta import info_colegiado
+    try:
+        return info_colegiado(db, colegiado_id)
+    except Exception as e:
+        logger.warning("No se pudo leer la propuesta del colegiado %s: %s", colegiado_id, e)
+        return None
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# Tanda 34 — Propuestas de fraccionamiento: lista y botón «Activar plan» (cuando la inicial ya está pagada)
+# ════════════════════════════════════════════════════════════════════════════
+_T34_ROLES = ("cajero", "secretaria", "tesorero", "admin", "sote")
+
+
+@router.get("/propuestas")
+async def t34_listar_propuestas(member: Member = Depends(exigir_roles(*_T34_ROLES)), db: Session = Depends(get_db)):
+    from app.services.fraccionamiento_propuesta import listar
+    return {"propuestas": listar(db, member.organization_id or 1)}
+
+
+@router.get("/propuestas/colegiado/{colegiado_id}")
+async def t34_propuesta_colegiado(colegiado_id: int, member: Member = Depends(exigir_roles(*_T34_ROLES, "decano")),
+                                  db: Session = Depends(get_db)):
+    """Aviso de la ficha (Caja y Secretaría): propuesta pendiente de la inicial del colegiado, o null."""
+    return {"propuesta": _t34_info_propuesta(db, colegiado_id)}
+
+
+@router.post("/propuestas/{fracc_id}/activar")
+async def t34_activar_propuesta(fracc_id: int, member: Member = Depends(exigir_roles(*_T34_ROLES)),
+                                db: Session = Depends(get_db)):
+    from app.services.fraccionamiento_propuesta import activar
+    r = activar(db, fracc_id, member.user_id, origen="botón")
+    if not r.get("ok") and r.get("estado") in ("sin_inicial", "fallido", "ocupado_o_inexistente"):
+        raise HTTPException(409, r.get("mensaje"))
+    return r
 
 
 @router.post("/registrar-pago", response_model=RegistrarPagoResponse)
@@ -899,6 +939,11 @@ async def condonar_deuda(
     """Condona una deuda. La marca como pagada con estado_gestion='condonada'."""
     ahora = datetime.now(PERU_TZ)
 
+    # Tanda 34: el motivo es obligatorio (mínimo 10 caracteres) y la condonación queda en Auditoría.
+    motivo_t34 = (datos.observaciones or "").strip()
+    if len(motivo_t34) < 10:
+        raise HTTPException(400, detail="Escriba el motivo de la condonación (mínimo 10 caracteres).")
+
     deuda = db.query(Debt).filter(
         Debt.id == datos.deuda_id,
         Debt.status.in_(["pending", "partial"]),
@@ -910,6 +955,8 @@ async def condonar_deuda(
     if current_member and current_member.user:
         operador_dni = getattr(current_member.user, "public_id", "") or ""
 
+    _t34_saldo_antes = float(deuda.balance or 0)
+    _t34_estado_antes = deuda.estado_gestion or "vigente"
     deuda.status = "paid"
     deuda.balance = 0
     deuda.estado_gestion = "condonada"
@@ -921,6 +968,15 @@ async def condonar_deuda(
         (deuda.notes or "")
         + f"\n[SECRETARIA:{operador_dni}] Condonada: {datos.tipo_condona}{nro}.{obs}"
     ).strip()
+    await log_audit_finanzas(
+        db, organization_id=deuda.organization_id, accion="condonar_deuda", entidad_tipo="debts",
+        entidad_id=deuda.id, current_user=current_member, colegiado_id=deuda.colegiado_id, monto=_t34_saldo_antes,
+        motivo="%s%s — %s" % (datos.tipo_condona, nro, motivo_t34),
+        cambios={"concepto": {"antes": deuda.concept, "despues": deuda.concept},
+                 "saldo": {"antes": _t34_saldo_antes, "despues": 0},
+                 "estado_gestion": {"antes": _t34_estado_antes, "despues": "condonada"}},
+        ip_address=(request.client.host if request.client else None),
+        user_agent=request.headers.get("user-agent"))
 
     db.commit()
 
@@ -1151,9 +1207,27 @@ async def registrar_fraccionamiento(
         created_by_user_id=current_member.user_id,
         nota_audit=nota_audit,
         aplicar_acuerdo_007=True,
+        propuesta=True,          # tanda 34: se guarda una PROPUESTA; el plan se activa al pagarse la inicial
     )
 
     fracc = resultado.fraccionamiento
+    if (fracc.estado or "") == "propuesta":
+        return {
+            "ok": True, "propuesta": True,
+            "fraccionamiento_id": fracc.id,
+            "numero_solicitud": None,
+            "cronograma": resultado.cronograma,
+            "condona_007": resultado.condona_detalle,
+            "cuotas_creadas": 1, "cuotas_omitidas": 0,
+            "cuota_inicial_debt_id": resultado.cuota_inicial_debt_id,
+            "cuota_inicial_monto": float(fracc.cuota_inicial or 0),
+            "advertencia_inicial": resultado.advertencia_inicial,
+            "mensaje": (
+                f"Propuesta de fraccionamiento registrada (sin número todavía). Cuota inicial "
+                f"S/ {float(fracc.cuota_inicial):.2f}: cóbrela hoy. Al pagarse, el plan se activa y recibe su número; "
+                f"si no se paga hoy, la propuesta se descarta sola al cierre del día."
+            ),
+        }
     return {
         "ok": True,
         "fraccionamiento_id": fracc.id,
@@ -1217,7 +1291,10 @@ async def registrar_pago_cuota_fracc(
     if not fracc:
         raise HTTPException(404, "Fraccionamiento no encontrado")
     # Tanda 13: las cuotas de un plan que ya no está vigente (anulado, perdido, refinanciado…) no se cobran.
-    if (fracc.estado or "") != "activo":
+    # Tanda 34: de una PROPUESTA solo se cobra la cuota inicial (y eso la activa).
+    if (fracc.estado or "") == "propuesta" and datos.n_cuota != 0:
+        raise HTTPException(409, "Es una propuesta: solo se cobra la cuota inicial; al pagarla, el plan se activa.")
+    if (fracc.estado or "") not in ("activo", "propuesta"):
         raise HTTPException(409, f"Este plan está {fracc.estado}: sus cuotas ya no se cobran.")
 
     colegiado = db.query(Colegiado).filter(
@@ -1237,7 +1314,7 @@ async def registrar_pago_cuota_fracc(
 
     nota_payment = (
         f"[SECRETARIA:{operador_dni}] {ahora.strftime('%d/%m/%Y %H:%M')} "
-        f"- Cuota #{datos.n_cuota} fracc {fracc.numero_solicitud}"
+        f"- Cuota #{datos.n_cuota} fracc {fracc.numero_solicitud or ('propuesta #%d' % fracc.id)}"
     )
     if datos.nro_operacion:
         nota_payment += f" | Op: {datos.nro_operacion}"
@@ -1299,6 +1376,12 @@ async def registrar_pago_cuota_fracc(
     db.commit()
     db.refresh(colegiado)
     db.refresh(fracc)
+    # Tanda 34: si este pago activó una propuesta, el Acuerdo 007 se aplica ahora (transacción propia, idempotente).
+    acuerdo_007_t34 = None
+    if info_cuota.get("activado"):
+        from app.services.condona_007_tras_inicial import aplicar_plan as _t34_007
+        acuerdo_007_t34 = _t34_007(db, fracc.id, current_member.user_id, origen="activacion")
+        db.refresh(fracc)
 
     # ── Tanda 19: comprobante (después de guardar el pago; si falla, el pago queda registrado) ──
     comprobante = None
@@ -1316,6 +1399,8 @@ async def registrar_pago_cuota_fracc(
         "habilidad_vence": fmt_habilidad(colegiado.habilidad_vence) if colegiado.habilidad_vence else None,
         "nota_habilidad": nota_habilidad,
         "comprobante": comprobante,
+        "plan_activado": info_cuota.get("numero_solicitud") if info_cuota.get("activado") else None,
+        "acuerdo_007": acuerdo_007_t34,
         "colegiado": {"matricula": colegiado.codigo_matricula, "nombre": colegiado.apellidos_nombres,
                       "telefono": colegiado.telefono, "email": colegiado.email},
         "monto": round(float(datos.monto), 2),
@@ -1434,15 +1519,12 @@ async def cronograma_pdf(
     if not colegiado:
         raise HTTPException(404, "Colegiado no encontrado")
 
-    cuotas = (
-        db.query(FraccionamientoCuota)
-        .filter(FraccionamientoCuota.fraccionamiento_id == fraccionamiento_id)
-        .order_by(FraccionamientoCuota.numero_cuota.asc())
-        .all()
-    )
+    # Tanda 34: la propuesta solo tiene guardada la cuota 0; las demás se muestran como quedarán al activarse.
+    from app.services.fraccionamiento_propuesta import cuotas_cronograma
+    cuotas = cuotas_cronograma(db, fracc)
 
     pdf_bytes = generar_cronograma_pdf(fracc, colegiado, cuotas)
-    filename = f"cronograma_{fracc.numero_solicitud}.pdf"
+    filename = f"cronograma_{fracc.numero_solicitud or ('propuesta_%d' % fracc.id)}.pdf"
     return Response(
         content=pdf_bytes,
         media_type="application/pdf",

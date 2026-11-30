@@ -100,6 +100,25 @@ def _parse_nombre(apellidos_nombres: str):
     return nombre_completo, nombres, nombre_corto
 
 
+@router.get("/propuesta-fraccionamiento")
+async def t34_propuesta_portal(
+    member: Member = Depends(get_current_member),
+    db: Session = Depends(get_db),
+):
+    """Tanda 34: aviso del portal si el colegiado tiene una propuesta de fraccionamiento pendiente de la inicial."""
+    col = _get_colegiado(member, db)
+    from app.services.fraccionamiento_propuesta import info_colegiado
+    p = info_colegiado(db, col.id)
+    if not p or p.get("inicial_pagada"):
+        return {"propuesta": None}
+    return {"propuesta": {
+        "cuota_inicial": p["cuota_inicial"], "inicial_debt_id": p["inicial_debt_id"],
+        "aviso": ("Tienes una cuota inicial de fraccionamiento pendiente (S/ %.2f). Págala por OpenPay (aquí, en «Deudas») "
+                  "o en la Caja del Colegio. Los comprobantes que subas NO activan el plan: se activa solo cuando el pago "
+                  "se confirma por OpenPay o en Caja. Si no se paga hoy, la propuesta se descarta." % p["cuota_inicial"]),
+    }}
+
+
 @router.get("/mi-perfil")
 async def mi_perfil(
     member: Member = Depends(get_current_member),
@@ -348,14 +367,16 @@ async def crear_fraccionamiento(
         db.query(Fraccionamiento)
         .filter(
             Fraccionamiento.colegiado_id == colegiado.id,
-            Fraccionamiento.estado == "activo",
+            Fraccionamiento.estado.in_(["activo", "propuesta"]),   # tanda 34: la propuesta también cuenta
         )
         .first()
     )
     if plan_existente:
         raise HTTPException(
             409,
-            f"Ya tienes un plan de fraccionamiento activo (#{plan_existente.numero_solicitud})"
+            (f"Ya tienes un plan de fraccionamiento activo (#{plan_existente.numero_solicitud})"
+             if plan_existente.estado == "activo" else
+             "Tienes una propuesta de fraccionamiento pendiente de pago de la cuota inicial en el Colegio.")
         )
 
     # ── 4. Generar número de solicitud ────────────────────────────────────

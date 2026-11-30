@@ -750,8 +750,45 @@ async function refrescarCabeceraCol() {
     } catch (e) { /* silencioso: la cabecera queda como estaba */ }
 }
 
+/* ══ TANDA 34: propuesta de fraccionamiento pendiente de la cuota inicial (aviso + «Activar plan») ══ */
+async function t34AvisoCaja(colId) {
+    const card = document.getElementById('colCard');
+    if (!card || !colId) return;
+    let box = document.getElementById('t34CajaAviso');
+    if (!box) {
+        box = document.createElement('div');
+        box.id = 't34CajaAviso';
+        box.style.cssText = 'display:none;margin-top:8px;padding:8px 10px;border-radius:8px;font-size:12px;line-height:1.45;' +
+            'background:rgba(245,158,11,.10);border:1px solid rgba(245,158,11,.4);color:#fcd34d;';
+        card.appendChild(box);
+    }
+    try {
+        const r = await fetch(`/api/secretaria/propuestas/colegiado/${colId}`, { credentials: 'same-origin' });
+        const d = r.ok ? await r.json() : {};
+        if (!colActual || colActual.id !== colId) return;
+        const p = d.propuesta;
+        if (!p) { box.style.display = 'none'; box.innerHTML = ''; return; }
+        box.innerHTML = _esc(p.aviso || '') +
+            (p.ultimo_fallo ? `<div style="color:#fca5a5;margin-top:3px;">Último intento de activación: ${_esc(p.ultimo_fallo.motivo)}</div>` : '') +
+            ` <button type="button" onclick="t34ActivarCaja(${p.id})" style="margin-left:4px;padding:2px 9px;border-radius:6px;font-size:11.5px;font-weight:600;cursor:pointer;background:#15803d;border:1px solid #15803d;color:#ecfdf5;">Activar plan</button>`;
+        box.style.display = '';
+    } catch (e) { /* sin aviso: no bloquea la ficha */ }
+}
+
+async function t34ActivarCaja(fraccId) {
+    try {
+        const r = await fetch(`/api/secretaria/propuestas/${fraccId}/activar`, { method: 'POST', credentials: 'same-origin' });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) { toast(d.detail || 'No se pudo activar el plan', 'err'); return; }
+        toast(d.mensaje || 'Plan activado', 'ok');
+        if (typeof refrescarCabeceraCol === 'function') refrescarCabeceraCol();
+        if (typeof cargarDeudas === 'function' && colActual) cargarDeudas(colActual.id);
+    } catch (e) { toast('Error de conexión', 'err'); }
+}
+
 function _pintarCabeceraCol(col) {
     document.getElementById('colCard').classList.add('active');
+    try { t34AvisoCaja(col.id); } catch (e) { /* tanda 34: aviso de propuesta */ }
     document.getElementById('colAvatar').textContent = col.apellidos_nombres.split(' ').slice(0, 2).map(n => n[0]).join('');
     document.getElementById('colName').textContent = col.apellidos_nombres;
     document.getElementById('colDetail').textContent = `DNI ${col.dni} · Mat. ${col.codigo_matricula || '-'} · Deuda: S/ ${col.total_deuda.toFixed(2)}`;

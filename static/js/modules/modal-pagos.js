@@ -110,6 +110,8 @@ window.ModalPagos = {
                     </div>
                 </div>
 
+                <div id="mp-t34-aviso" style="display:none;margin:.6rem 0;padding:.6rem .8rem;border-radius:.6rem;font-size:.82rem;line-height:1.45;background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.45);color:#fcd34d"></div>
+
                 <!-- Tabs -->
                 <div class="mp-tabs">
                     <button data-pagos-tab="deudas" class="active">
@@ -163,6 +165,7 @@ window.ModalPagos = {
             }
             try { this._renderTodo(); } catch(e) { console.error('[ModalPagos] renderTodo:', e); }
             this.switchTab(this.tabActiva);
+            this._t34Aviso();   // tanda 34: aviso de propuesta de fraccionamiento (no bloquea la carga)
         } catch(err) {
             console.error('[ModalPagos]', err);
             this._mostrarError();
@@ -177,6 +180,20 @@ window.ModalPagos = {
         const modal = document.getElementById('modal-pagos');
         if (modal) this._buildModalHTML(modal);
         await this._cargarDatos();
+    },
+
+    // ── TANDA 34: cuota inicial de una propuesta de fraccionamiento ──
+    async _t34Aviso() {
+        const el = document.getElementById('mp-t34-aviso');
+        if (!el) return;
+        try {
+            const r = await fetch('/api/portal/propuesta-fraccionamiento');
+            const d = r.ok ? await r.json() : {};
+            const p = d && d.propuesta;
+            if (!p) { el.style.display = 'none'; el.textContent = ''; return; }
+            el.textContent = p.aviso || '';
+            el.style.display = '';
+        } catch (e) { el.style.display = 'none'; }
     },
 
     // ── TABS ──────────────────────────────────────────────────

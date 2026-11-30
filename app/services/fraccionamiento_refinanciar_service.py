@@ -109,7 +109,7 @@ def _planificar_refinanciamiento(
     # refinanciar este dejaría vivo el duplicado → requiere conciliación primero.
     otro = db.query(Fraccionamiento.id).filter(
         Fraccionamiento.colegiado_id == old.colegiado_id,
-        Fraccionamiento.estado == "activo",
+        Fraccionamiento.estado.in_(["activo", "propuesta"]),   # tanda 34: una propuesta también cuenta
         Fraccionamiento.id != old.id,
     ).first()
     if otro is not None:

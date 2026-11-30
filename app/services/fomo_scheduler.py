@@ -66,6 +66,15 @@ def iniciar_scheduler():
             replace_existing=True,
             max_instances=1,
         )
+        # Tanda 34: propuestas de fraccionamiento — cada 5 min activa las que tienen la inicial pagada (Caja, portal,
+        # OpenPay) y descarta las de días anteriores (hora de Lima) sin pagar. Siempre encendido.
+        scheduler.add_job(
+            job_propuestas_fracc_barrido,
+            trigger=IntervalTrigger(minutes=5),
+            id="propuestas_fracc_barrido",
+            replace_existing=True,
+            max_instances=1,
+        )
         scheduler.start()
         logger.info("[FOMO] Scheduler iniciado — fomo 1h + resúmenes 1h + asambleas 30min "
                     "+ aportes (cierre 01:30, recálculo 02:00)")
@@ -428,3 +437,18 @@ def job_acuerdo007_barrido():
             logger.error("[Acuerdo 007] barrido con error: %s", r["error"])
     except Exception as e:
         logger.error("[Acuerdo 007] el barrido no pudo correr: %s", e)
+
+
+def job_propuestas_fracc_barrido():
+    """Tanda 34: activa propuestas con la inicial pagada y descarta las de días anteriores sin pagar."""
+    try:
+        from app.services.fraccionamiento_propuesta import barrido
+        r = barrido()
+        act = [x for x in (r.get("activadas") or []) if x.get("estado") == "activado"]
+        desc = [x for x in (r.get("descartes") or []) if x.get("estado") == "descartada"]
+        if act or desc:
+            logger.info("[Propuestas fracc] barrido: %s activadas, %s descartadas", len(act), len(desc))
+        if r.get("error"):
+            logger.error("[Propuestas fracc] barrido con error: %s", r["error"])
+    except Exception as e:
+        logger.error("[Propuestas fracc] el barrido no pudo correr: %s", e)

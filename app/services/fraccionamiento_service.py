@@ -128,6 +128,7 @@ def crear_fraccionamiento(
     aplicar_acuerdo_007: bool = True,
     commit: bool = True,
     permitir_con_activo: bool = False,
+    propuesta: bool = False,
 ) -> ResultadoFraccionamiento:
     """
     Crea un plan de fraccionamiento. Valida reglas, crea Fraccionamiento,
@@ -156,14 +157,25 @@ def crear_fraccionamiento(
         )
 
     # ── Verificar plan activo ──
+    # Tanda 34: un solo plan a la vez, contando también la PROPUESTA (pendiente de la inicial). Una propuesta de un día
+    # anterior que no se pagó se descarta aquí mismo (no espera al barrido).
+    from app.services.fraccionamiento_propuesta import ESTADO_PROPUESTA as _T34_PROP, descartar_si_vencida as _t34_desc
+    _t34_desc(db, colegiado.id)
     plan_existente = (
         db.query(Fraccionamiento)
         .filter(
             Fraccionamiento.colegiado_id == colegiado.id,
-            Fraccionamiento.estado == "activo",
+            Fraccionamiento.estado.in_(["activo", _T34_PROP]),
         )
         .first()
     )
+    if plan_existente and (plan_existente.estado or "") == _T34_PROP:
+        raise HTTPException(
+            409,
+            "El colegiado ya tiene una propuesta de fraccionamiento pendiente de pago de la cuota inicial "
+            "(S/ %.2f). Cóbrela hoy o espere: si no se paga, se descarta sola al cierre del día."
+            % float(plan_existente.cuota_inicial or 0)
+        )
     if plan_existente and not permitir_con_activo:
         raise HTTPException(
             409,
@@ -265,6 +277,25 @@ def crear_fraccionamiento(
     hoy = dt_date.today()
     primer_venc = primer_vencimiento(hoy, dia_vencimiento_plan(db, colegiado.organization_id))   # día desde Parámetros
     ultima_venc = primer_venc + relativedelta(months=n_cuotas - 1)
+
+    # ── Tanda 34: PROPUESTA (sin número, sin tocar las deudas originales) ──
+    if propuesta:
+        from app.services.fraccionamiento_propuesta import crear_propuesta
+        _p = crear_propuesta(
+            db, colegiado=colegiado, deudas_qs=deudas_qs, total=total, monto_inicial=monto_cuota_inicial,
+            n_cuotas=n_cuotas, monto_mensual=monto_mensual, saldo=saldo, fecha_fin=ultima_venc,
+            created_by_user_id=created_by_user_id, nota_audit=nota_audit,
+            advertencia_inicial=advertencia_inicial, commit=commit)
+        return ResultadoFraccionamiento(
+            fraccionamiento=_p["fraccionamiento"],
+            cronograma=_p["cronograma"],
+            condona_detalle={"aplicado": False, "propuesta": True,
+                             "mensaje": "El Acuerdo 007 se aplica cuando se paga la cuota inicial y el plan se activa."},
+            cuotas_debts_creadas=1,
+            cuotas_debts_omitidas=0,
+            cuota_inicial_debt_id=_p["cuota_inicial_debt_id"],
+            advertencia_inicial=advertencia_inicial,
+        )
 
     # ── Número de solicitud ──
     numero_solicitud = _generar_numero_solicitud(db, colegiado.organization_id, hoy.year)
@@ -658,6 +689,25 @@ def pagar_cuota_fraccionamiento(
     ).first()
     if not fracc:
         raise HTTPException(404, "Fraccionamiento no encontrado")
+    # Tanda 34: pagar la INICIAL de una propuesta la activa en el mismo acto (número, cuotas, deudas, habilidad).
+    if (fracc.estado or "") == "propuesta":
+        if numero_cuota != 0:
+            raise HTTPException(400, "Es una propuesta: solo se cobra la cuota inicial; las demás cuotas existen al "
+                                     "activarse el plan.")
+        from app.services.fraccionamiento_propuesta import _activar_core, _NoSeActiva
+        from sqlalchemy import text as _t34_text
+        db.execute(_t34_text("""
+            UPDATE debts SET status = 'paid', balance = 0, updated_at = NOW()
+            WHERE id = (SELECT debt_id FROM fraccionamiento_cuotas WHERE fraccionamiento_id = :f AND numero_cuota = 0)
+              AND status IN ('pending', 'partial')"""), {"f": fracc.id})
+        db.flush()
+        try:
+            _r34 = _activar_core(db, fracc, usuario_id=None, origen="pago de la inicial", payment_obj=payment_obj)
+        except _NoSeActiva as e:
+            raise HTTPException(409, "No se pudo activar el plan: %s" % e)
+        _info = dict(_r34["info_cuota"])
+        _info.update(activado=True, numero_solicitud=_r34["numero"], notas_operador=operador_nota)
+        return _info
     if fracc.estado != "activo":
         raise HTTPException(
             400,

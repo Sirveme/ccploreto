@@ -33,7 +33,7 @@ TIPO_FALLO = "condonacion_fallida"
 _SQL_INICIAL_PAGADA = """(
     f.cuota_inicial_pagada = true
     OR EXISTS (SELECT 1 FROM fraccionamiento_cuotas q JOIN debts dq ON dq.id = q.debt_id
-               WHERE q.fraccionamiento_id = f.id AND q.numero_cuota = 0 AND dq.status = 'paid'))"""
+               WHERE q.fraccionamiento_id = f.id AND q.numero_cuota = 0 AND dq.status IN ('paid', 'pagado')))"""
 
 
 def _abrir_sesion():
@@ -100,6 +100,15 @@ def aplicar_plan(db, fracc_id: int, usuario_id: int, origen: str = "boton", abri
             db.rollback()
             return {"ok": False, "estado": "sin_inicial", "mensaje": "La cuota inicial aún no está pagada."}
         r = S7.condonar_deudas(db, plan.colegiado_id, plan.id, usuario_id, org_id=ORG, commit=False)
+        if r.filas_condonadas:
+            # Tanda 34: la condonación del Acuerdo 007 queda en Auditoría (quién, cuándo, motivo).
+            from app.services.fraccionamiento_propuesta import auditar
+            auditar(db, accion="condonacion_acuerdo_007", entidad_tipo="fraccionamientos", entidad_id=plan.id,
+                    colegiado_id=plan.colegiado_id, monto=float(r.monto_condonado or 0), actor_id=usuario_id, org_id=ORG,
+                    actor_respaldo=plan.created_by,
+                    motivo="Acuerdo 007 al pagarse la cuota inicial del plan %s (%s): %s"
+                           % (plan.numero_solicitud, origen, r.mensaje),
+                    cambios={"deudas_condonadas": {"antes": 0, "despues": r.filas_condonadas}})
         db.commit()
         if r.filas_condonadas:
             logger.info("[Acuerdo 007] plan %s (%s): %s — origen %s", plan.id, plan.numero_solicitud, r.mensaje, origen)
