@@ -102,7 +102,7 @@ def deuda(colegiado_id: int, member: Member = Depends(firmante), db: Session = D
     col = db.query(Colegiado).filter(Colegiado.id == colegiado_id).first()
     if not col:
         raise HTTPException(404, "Colegiado no encontrado")
-    det = svc._detalle_deuda(db, col.id, col.organization_id)
+    det = svc._detalle_deuda_completo(db, col.id, col.organization_id)   # tanda 35: el acta trabaja con la cifra completa
     return {"colegiado_id": col.id, "nombre": col.apellidos_nombres, "matricula": col.codigo_matricula,
             "deuda_total": det["total"], "condicion": col.condicion, "tiene_plan_activo": bool(det["plan_activo"]),
             "plan": svc.plan_para_acta(db, col, det)}

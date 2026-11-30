@@ -52,7 +52,7 @@ def _fecha_lima(dt):
 # ── Auditoría (misma forma que log_audit_finanzas, pero síncrona) ────────────────────────────────────────────────────
 def auditar(db: Session, *, accion: str, entidad_tipo: str, entidad_id: int, colegiado_id: int, motivo: str = "",
             cambios: dict = None, monto=None, actor_id=None, actor_nombre=None, actor_rol=None, org_id: int = 1,
-            actor_respaldo=None):
+            actor_respaldo=None, plan: str = None):
     """Registro en audit_log_finanzas (lo lee la pestaña Auditoría). No hace commit. Nunca lanza.
     actor_id es obligatorio en la tabla: en las acciones automáticas (barrido) se registra como actor a quien creó el
     plan (`actor_respaldo`), con el nombre «Sistema (barrido automático)»."""
@@ -66,7 +66,7 @@ def auditar(db: Session, *, accion: str, entidad_tipo: str, entidad_id: int, col
             organization_id=org_id, accion=accion, actor_id=actor_id,
             actor_nombre=actor_nombre, actor_rol=actor_rol,
             entidad_tipo=entidad_tipo, entidad_id=entidad_id, monto=monto,
-            detalle={"cambios": cambios or {}, "motivo": motivo or "", "colegiado_id": colegiado_id},
+            detalle={"cambios": cambios or {}, "motivo": motivo or "", "colegiado_id": colegiado_id, "plan": plan},
             created_at=datetime.now(TZ_LIMA)))
     except Exception as e:
         logger.error("[propuesta] no se pudo registrar la auditoría %s %s/%s: %s", accion, entidad_tipo, entidad_id, e)

@@ -60,8 +60,9 @@ def _r2(x):
 # ════════════════════════════════════════════════════════════════════════════
 # B1. Deuda total única
 # ════════════════════════════════════════════════════════════════════════════
-def _detalle_deuda(db: Session, colegiado_id: int, organization_id: int = 1) -> dict:
-    """Deuda total y las deudas exactas que la componen (mismo cálculo que la habilidad)."""
+def _detalle_deuda_completo(db: Session, colegiado_id: int, organization_id: int = 1) -> dict:
+    """Deuda total COMPLETA (incluye las cuotas generadas de meses que aún no vencen) y las deudas que la componen:
+    el mismo cálculo que el motor de habilidad. La usan la conciliación por acta y la consistencia."""
     from app.services.deuda_cuotas_service import calcular_deuda_total
     r = calcular_deuda_total(colegiado_id, organization_id, db)
     ids = [p["debt_id"] for p in (r.get("cuotas") or {}).get("periodos_pendientes", []) if p.get("debt_id")]
@@ -70,12 +71,92 @@ def _detalle_deuda(db: Session, colegiado_id: int, organization_id: int = 1) -> 
         "total": _r2(r["resumen"]["deuda_total"]),
         "deuda_ids": ids,
         "plan_activo": r.get("fraccionamiento"),
+        "_crudo": r,
     }
 
 
+def resumen_deuda(db: Session, colegiado_id: int, organization_id: int = 1, hoy=None) -> dict:
+    """Tanda 35 — franja de deuda: Deuda del año + Deuda anterior + Saldo de fraccionamiento = TOTAL (exigible).
+    «Por vencer» va aparte y NO suma: cuotas ordinarias del MES EN CURSO y de meses siguientes (mismo criterio de
+    mes que las reglas de fraccionamiento: mes anterior = vencida; mes en curso y siguientes = aún no vencidas).
+    Ojo: el motor de habilidad NO mira fechas (cuenta toda cuota generada); no se modifica."""
+    import re as _re
+    from datetime import datetime as _dt
+    hoy = hoy or _dt.now(TZ_PERU).date()
+    mes = hoy.strftime("%Y-%m")
+    anio = hoy.strftime("%Y")
+    det = _detalle_deuda_completo(db, colegiado_id, organization_id)
+    r = det.pop("_crudo")
+    del_anio = anterior = por_vencer = 0.0
+    por_vencer_items, vencidas_ids = [], []
+
+    def _anio_de(per, venc):
+        m = _re.match(r"^(\d{4})", str(per or ""))
+        if m:
+            return m.group(1)
+        return str(venc or "")[:4] or None
+
+    for p in (r.get("cuotas") or {}).get("periodos_pendientes", []) or []:
+        per = str(p.get("periodo") or "")
+        monto = float(p.get("monto") or 0)
+        m = _re.match(r"^(\d{4}-\d{2})", per)
+        if m and m.group(1) >= mes:
+            por_vencer += monto
+            por_vencer_items.append({"debt_id": p.get("debt_id"), "periodo": per, "monto": _r2(monto)})
+            continue
+        vencidas_ids.append(p.get("debt_id"))
+        if _anio_de(per, p.get("vencimiento")) == anio:
+            del_anio += monto
+        else:
+            anterior += monto
+    for o in r.get("obligaciones") or []:
+        monto = float(o.get("balance") or 0)
+        vencidas_ids.append(o.get("id"))
+        if _anio_de(o.get("periodo"), o.get("vencimiento")) == anio:
+            del_anio += monto
+        else:
+            anterior += monto
+    plan = r.get("fraccionamiento") or {}
+    saldo_fracc = float(plan.get("saldo") or 0) if plan else 0.0
+    total = _r2(del_anio + anterior + saldo_fracc)
+    return {
+        "anio": anio, "mes_en_curso": mes,
+        "deuda_del_anio": _r2(del_anio), "deuda_anterior": _r2(anterior), "saldo_fraccionamiento": _r2(saldo_fracc),
+        "total": total, "por_vencer": _r2(por_vencer), "por_vencer_detalle": por_vencer_items,
+        "total_con_por_vencer": det["total"],
+        "plan": {"id": plan.get("id"), "numero": None} if plan else None,
+        "criterio": "Por vencer = cuotas ordinarias del mes en curso (%s) y siguientes; no suman al total." % mes,
+        "deuda_ids_exigibles": [i for i in vencidas_ids if i],
+        "plan_activo": det["plan_activo"],
+    }
+
+
+def _detalle_deuda(db: Session, colegiado_id: int, organization_id: int = 1) -> dict:
+    """Deuda total EXIGIBLE (tanda 35): la de los buscadores (Caja y Secretaría) y las fichas. Lo que aún no vence va
+    aparte en «por_vencer». La conciliación usa _detalle_deuda_completo."""
+    rs = resumen_deuda(db, colegiado_id, organization_id)
+    return {"total": rs["total"], "deuda_ids": rs["deuda_ids_exigibles"], "plan_activo": rs["plan_activo"],
+            "por_vencer": rs["por_vencer"], "total_con_por_vencer": rs["total_con_por_vencer"]}
+
+
 def deuda_total_colegiado(db: Session, colegiado_id: int, organization_id: int = 1) -> float:
-    """LA deuda total de un colegiado: la misma cifra que usa el motor de habilidad."""
-    return _detalle_deuda(db, colegiado_id, organization_id)["total"]
+    """Deuda total COMPLETA de un colegiado: la misma cifra que usa el motor de habilidad (conciliación, consistencia)."""
+    return _detalle_deuda_completo(db, colegiado_id, organization_id)["total"]
+
+
+def _auditar_acta(db: Session, accion: str, acta, *, actor_user_id=None, motivo: str = "", monto=None, cambios=None):
+    """Tanda 35: la conciliación por acta queda en Auditoría (quién, cuándo, motivo, plan, monto). Nunca lanza."""
+    try:
+        from app.services.fraccionamiento_propuesta import auditar
+        plan = None
+        fid = getattr(acta, "fraccionamiento_id", None)
+        if fid:
+            plan = db.execute(text("SELECT numero_solicitud FROM fraccionamientos WHERE id = :f"), {"f": fid}).scalar()
+        auditar(db, accion=accion, entidad_tipo="actas_conciliacion", entidad_id=acta.id, colegiado_id=acta.colegiado_id,
+                motivo=("%s — %s" % (acta.numero, motivo or acta.motivo or ""))[:500], monto=monto, cambios=cambios or {},
+                actor_id=actor_user_id, actor_respaldo=None, org_id=acta.organization_id, plan=plan)
+    except Exception as e:
+        logger.error("[conciliacion] no se pudo registrar la auditoría del acta %s: %s", getattr(acta, "numero", "?"), e)
 
 
 def deuda_total_padron(db: Session, organization_id: int = 1) -> dict:
@@ -436,7 +517,7 @@ def _perdida_y_ajuste(db: Session, col, det: dict, monto_fijado: float, fracc_id
             raise ErrorConciliacion(e.detail, e.status_code)
         db.expire_all()
         col = _colegiado(db, col.id)
-        det2 = _detalle_deuda(db, col.id, col.organization_id)
+        det2 = _detalle_deuda_completo(db, col.id, col.organization_id)
         if det2["plan_activo"]:
             raise ErrorConciliacion("Después de declarar la pérdida el colegiado sigue con un plan activo. No se aplicó nada.", 409)
         if deuda_tras_esperada is not None and abs(det2["total"] - _r2(deuda_tras_esperada)) > TOLERANCIA:
@@ -452,7 +533,7 @@ def _perdida_y_ajuste(db: Session, col, det: dict, monto_fijado: float, fracc_id
 # ════════════════════════════════════════════════════════════════════════════
 def previsualizar(db: Session, colegiado_id: int, monto_fijado: float, declarar_perdida: bool = False, user_id=None) -> dict:
     col = _colegiado(db, colegiado_id)
-    det = _detalle_deuda(db, col.id, col.organization_id)
+    det = _detalle_deuda_completo(db, col.id, col.organization_id)
     plan = plan_para_acta(db, col, det)
     base = {"colegiado_id": col.id, "nombre": col.apellidos_nombres, "matricula": col.codigo_matricula,
             "deuda_actual": det["total"], "condicion_actual": col.condicion,
@@ -504,7 +585,7 @@ def _exigir_firmante(member, roles: list):
 def _ejecutar(db: Session, acta, user_id) -> dict:
     """Ejecuta un acta ya firmada. Sin commit. Si la deuda cambió, la marca desactualizada."""
     col = _colegiado(db, acta.colegiado_id)
-    det = _detalle_deuda(db, col.id, col.organization_id)
+    det = _detalle_deuda_completo(db, col.id, col.organization_id)
     ahora = datetime.now(TZ_PERU)
     motivo_no = None
     declara = bool(getattr(acta, "declara_perdida", False))
@@ -566,6 +647,10 @@ def _ejecutar(db: Session, acta, user_id) -> dict:
         WHERE id=:id
     """), {"det": json.dumps(r["deudas"], ensure_ascii=False, default=str), "cd": r["condicion_despues"],
            "dae": r["deuda_antes"], "dd": r["deuda_despues"], "aj": r["debt_ajuste_id"], "a": ahora, "id": acta.id})
+    _auditar_acta(db, "conciliacion_ejecutada", acta, actor_user_id=user_id, monto=float(acta.monto_fijado or 0),
+                  cambios={"deuda": {"antes": r["deuda_antes"], "despues": r["deuda_despues"]},
+                           "condicion": {"antes": r["condicion_antes"], "despues": r["condicion_despues"]},
+                           "deudas_tocadas": {"antes": "—", "despues": len(r["deudas"])}})
     return {"estado": "ejecutada", "deuda_despues": r["deuda_despues"], "condicion_despues": r["condicion_despues"],
             "mensaje": "Acta %s ejecutada: la deuda quedó en S/ %.2f." % (acta.numero, r["deuda_despues"])}
 
@@ -588,7 +673,7 @@ def crear_acta(db: Session, member, colegiado_id: int, monto_fijado: float, moti
                                     % (firmas, ", ".join(cfg["roles_firmantes"])), 409)
     try:
         col = _colegiado(db, colegiado_id)
-        det = _detalle_deuda(db, col.id, col.organization_id)
+        det = _detalle_deuda_completo(db, col.id, col.organization_id)
         plan = plan_para_acta(db, col, det)
         _validar_conciliable(det, monto_fijado, plan, declarar_perdida)
         fid = None
@@ -641,6 +726,11 @@ def crear_acta(db: Session, member, colegiado_id: int, monto_fijado: float, moti
 
         res = {"estado": "pendiente", "mensaje": "Acta %s creada. Firmas: 1 de %d." % (numero, firmas)
                + (" Al completarse se declara perdido el plan %s y se fija la deuda." % plan["numero"] if declarar_perdida else "")}
+        _acta_t35 = db.execute(text("SELECT * FROM actas_conciliacion WHERE id=:i"), {"i": acta_id}).fetchone()
+        _auditar_acta(db, "conciliacion_acta_creada", _acta_t35, actor_user_id=getattr(member, "user_id", None),
+                      motivo=motivo, monto=fijado,
+                      cambios={"deuda": {"antes": det["total"], "despues": fijado},
+                               "declara_perdida": {"antes": "—", "despues": "sí" if declarar_perdida else "no"}})
         if firmas <= 1:
             acta = db.execute(text("SELECT * FROM actas_conciliacion WHERE id=:i FOR UPDATE"), {"i": acta_id}).fetchone()
             res = _ejecutar(db, acta, getattr(member, "user_id", None))
@@ -687,6 +777,9 @@ def firmar_acta(db: Session, member, acta_id: int, decision: str, comentario: st
                 res = _ejecutar(db, acta, getattr(member, "user_id", None))
             else:
                 res = {"estado": "pendiente", "mensaje": "Firma registrada. Firmas: %d de %d." % (aprobadas, acta.firmas_requeridas)}
+        _auditar_acta(db, "conciliacion_firma_" + decision, acta, actor_user_id=getattr(member, "user_id", None),
+                      motivo=comentario or ("firma de %s" % rol), monto=float(acta.monto_fijado or 0),
+                      cambios={"estado_acta": {"antes": "pendiente", "despues": res["estado"]}})
         db.commit()
         logger.info("[conciliacion] %s: %s por member %s (%s) → %s", acta.numero, decision, member.id, rol, res["estado"])
         return {"ok": True, "acta_id": acta_id, "numero": acta.numero, **res}

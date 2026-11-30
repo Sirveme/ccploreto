@@ -311,6 +311,16 @@ def _ejecutar_refinanciamiento(
 
     # 8. Flag + commit único.
     refrescar_flag_fraccionamiento(db, old.colegiado_id)
+    # Tanda 35: el refinanciamiento queda en Auditoría (quién, cuándo, motivo, plan, monto).
+    from app.services.fraccionamiento_propuesta import auditar as _t35_auditar
+    _t35_auditar(db, accion="fracc_refinanciado", entidad_tipo="fraccionamientos", entidad_id=old.id,
+                 colegiado_id=old.colegiado_id, monto=float(plan["total_consolidado"] or 0), actor_id=user_id,
+                 org_id=old.organization_id, plan="%s → %s" % (old.numero_solicitud, nuevo.numero_solicitud),
+                 motivo="Refinanciamiento: saldo del plan %s + %d deuda(s) adicional(es); inicial S/ %.2f pendiente"
+                        % (old.numero_solicitud, len(plan["adicionales_ids"] or []), float(plan["monto_inicial"] or 0)),
+                 cambios={"plan_anterior": {"antes": "activo", "despues": "refinanciado"},
+                          "plan_nuevo": {"antes": "—", "despues": nuevo.numero_solicitud},
+                          "total_consolidado": {"antes": "—", "despues": float(plan["total_consolidado"] or 0)}})
     db.commit()
 
     logger.info(

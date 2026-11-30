@@ -130,7 +130,7 @@ def generar_cuotas_fracc_en_debts(
         """), {
             "org_id":   fr.organization_id,
             "col_id":   fr.colegiado_id,
-            "periodo":  periodo_label,
+            "periodo":  (c.fecha_vencimiento.strftime("%Y-%m") if c.fecha_vencimiento else periodo_label),   # tanda 35
             "concept":  concept,
             "amount":   c.monto,
             "due_date": c.fecha_vencimiento,

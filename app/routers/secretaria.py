@@ -342,9 +342,16 @@ async def deudas_completas(
                 return str(f.year)
         return None
 
+    _t35_mes = datetime.now(PERU_TZ).strftime("%Y-%m")
+    _t35_planes = {r.id: r.numero_solicitud for r in db.query(Fraccionamiento.id, Fraccionamiento.numero_solicitud)
+                   .filter(Fraccionamiento.colegiado_id == colegiado_id).all()}
     for d in deudas:
         item = {
             "id": d.id,
+            "gestion_texto": ("Incluida en el plan %s" % (_t35_planes.get(d.fraccionamiento_id) or "")
+                              if (d.estado_gestion or "") == "fraccionada" and d.fraccionamiento_id else
+                              ("Por vencer" if (d.debt_type or "") == "cuota_ordinaria" and d.status in ("pending", "partial")
+                               and _RX_YYYY_MM.match(str(d.periodo or "")) and str(d.periodo) >= _t35_mes else None)),   # tanda 35
             "concept": d.concept or "Cuota",
             "period_label": d.period_label or (str(d.periodo) if d.periodo else ""),
             "periodo": str(d.periodo) if d.periodo else "",
@@ -899,6 +906,13 @@ async def justificar_deuda(
         (deuda.notes or "")
         + f"\n[SECRETARIA:{operador_dni}] Justificada: {datos.motivo}.{nota_doc}"
     ).strip()
+    await log_audit_finanzas(   # tanda 35
+        db, organization_id=deuda.organization_id, accion="justificar_deuda", entidad_tipo="debts", entidad_id=deuda.id,
+        current_user=current_member, colegiado_id=deuda.colegiado_id, monto=float(deuda.amount or 0),
+        motivo="%s%s" % (datos.motivo, nota_doc),
+        cambios={"concepto": {"antes": deuda.concept, "despues": deuda.concept},
+                 "estado_gestion": {"antes": "vigente", "despues": "justificada"}},
+        ip_address=(request.client.host if request.client else None), user_agent=request.headers.get("user-agent"))
 
     db.commit()
 
@@ -1343,6 +1357,16 @@ async def registrar_pago_cuota_fracc(
         operador_nota=nota_payment,
         payment_obj=payment,
     )
+
+    await log_audit_finanzas(   # tanda 35
+        db, organization_id=org.id, accion="pago_cuota_fraccionamiento", entidad_tipo="payments", entidad_id=payment.id,
+        current_user=current_member, colegiado_id=colegiado.id, monto=float(datos.monto),
+        motivo="Cuota #%s del plan %s · %s%s" % (datos.n_cuota, info_cuota.get("numero_solicitud") or fracc.numero_solicitud
+                                                  or "propuesta", datos.metodo_pago,
+                                                  (" · Op. %s" % datos.nro_operacion) if datos.nro_operacion else ""),
+        cambios={"plan": {"antes": "—", "despues": info_cuota.get("numero_solicitud") or fracc.numero_solicitud},
+                 "cuota": {"antes": "pendiente", "despues": "pagada"}},
+        ip_address=(request.client.host if request.client else None), user_agent=request.headers.get("user-agent"))
 
     # Habilidad del colegiado:
     # - Cuota inicial → hábil hasta fin de mes actual como mínimo
@@ -3678,7 +3702,7 @@ def t33_anuladas_con_nota(db: Session, colegiado_id: int) -> list:
     # SQL directo: motivo_anulacion, anulada_at y fraccionamiento_id_origen no están mapeados en el modelo ORM.
     todas = db.execute(text("""
         SELECT id, concept, periodo, amount, status, estado_gestion, debt_type, concepto_cobro_id,
-               motivo_anulacion, anulada_at, fraccionamiento_id_origen, fraccionamiento_id
+               motivo_anulacion, anulada_at, fraccionamiento_id_origen, fraccionamiento_id, due_date
         FROM debts WHERE colegiado_id = :c ORDER BY periodo NULLS LAST, id"""), {"c": colegiado_id}).fetchall()
     vivas = [d for d in todas if not _t33_es_anulada(d)]
     out = []
@@ -3700,7 +3724,11 @@ def t33_anuladas_con_nota(db: Session, colegiado_id: int) -> list:
             if not reemplazos and d.debt_type:     # sin concepto de cobro (p. ej. desglose): mismo tipo y año
                 reemplazos = [v for v in vivas if (v.debt_type or "") == d.debt_type
                               and anio and str(v.periodo or "")[:4] == anio]
-        if reemplazos:
+        if reemplazos and plan and (reemplazos[0].debt_type or "") == "saldo_perdida_fraccionamiento":
+            # Tanda 35: etiqueta explicada
+            _num = db.execute(text("SELECT numero_solicitud FROM fraccionamientos WHERE id = :f"), {"f": plan}).scalar()
+            nota = "Incluida en el saldo por pérdida %s" % (_num or ("del plan #%s" % plan))
+        elif reemplazos:
             nombres = []
             for v in reemplazos:
                 if v.concept and v.concept not in nombres:
@@ -3709,7 +3737,11 @@ def t33_anuladas_con_nota(db: Session, colegiado_id: int) -> list:
         else:
             nota = "Anulada" + (": " + motivo if motivo else "")
         out.append({
-            "id": d.id, "concept": d.concept, "periodo": d.periodo or "", "amount": float(d.amount or 0),
+            # Tanda 35 (h): las cuotas de un plan muestran el mes de su VENCIMIENTO (no el de la solicitud).
+            "id": d.id, "concept": d.concept,
+            "periodo": (d.due_date.strftime("%Y-%m") if ((d.debt_type or "") == "fraccionamiento" and d.due_date)
+                        else (d.periodo or "")),
+            "amount": float(d.amount or 0),
             "status": d.status, "estado_gestion": d.estado_gestion,
             "anulada_at": a_lima(d.anulada_at) if d.anulada_at else None,
             "motivo": motivo or None, "nota": nota,
@@ -3728,6 +3760,42 @@ async def deudas_anuladas(
     if not db.query(Colegiado.id).filter(Colegiado.id == colegiado_id).first():
         raise HTTPException(404, detail="Colegiado no encontrado")
     return {"colegiado_id": colegiado_id, "anuladas": t33_anuladas_con_nota(db, colegiado_id)}
+
+
+# ════════════════════════════════════════════════════════════════════════════
+# Tanda 35 — franja de deuda (exigible / por vencer) y Declaratoria de pérdida (PDF)
+# ════════════════════════════════════════════════════════════════════════════
+_T35_CONSULTA = ("cajero", "secretaria", "tesorero", "admin", "sote", "decano")
+
+
+@router.get("/resumen-deuda/{colegiado_id}")
+async def t35_resumen_deuda(colegiado_id: int, member: Member = Depends(exigir_roles(*_T35_CONSULTA)),
+                            db: Session = Depends(get_db)):
+    """Deuda del año + Deuda anterior + Saldo de fraccionamiento = TOTAL (exigible). «Por vencer» aparte."""
+    from app.services.conciliacion_deuda_service import resumen_deuda
+    col = db.query(Colegiado).filter(Colegiado.id == colegiado_id).first()
+    if not col:
+        raise HTTPException(404, detail="Colegiado no encontrado")
+    r = resumen_deuda(db, col.id, col.organization_id or 1)
+    r.pop("deuda_ids_exigibles", None)
+    pa = r.pop("plan_activo", None)
+    if pa and pa.get("id"):
+        r["plan"] = {"id": pa["id"], "numero": db.query(Fraccionamiento.numero_solicitud).filter(
+            Fraccionamiento.id == pa["id"]).scalar()}
+    return r
+
+
+@router.get("/fraccionamientos/{fracc_id}/declaratoria-perdida.pdf")
+async def t35_declaratoria_perdida(fracc_id: int, member: Member = Depends(exigir_roles(*_T35_CONSULTA)),
+                                   db: Session = Depends(get_db)):
+    from fastapi.responses import Response
+    from app.services.pdf_declaratoria_perdida import SinDeclaratoria, generar_pdf
+    try:
+        contenido, nombre = generar_pdf(db, fracc_id)
+    except SinDeclaratoria as e:
+        raise HTTPException(409, detail=str(e))
+    return Response(content=contenido, media_type="application/pdf",
+                    headers={"Content-Disposition": 'inline; filename="%s"' % nombre})
 
 
 @router.get("/auditoria/{colegiado_id}")
@@ -3819,11 +3887,60 @@ async def historial_auditoria(
             "accion": l.accion,
             "cambios": cambios,
             "motivo": motivo,
+            "plan": detalle.get("plan") if isinstance(detalle, dict) else None,   # tanda 35
             "usuario_id": l.actor_id,
             "usuario": l.actor_nombre or (f"user#{l.actor_id}" if l.actor_id else None),
             "fecha": fecha_lima,
             "monto": float(l.monto) if l.monto is not None else None,
+            "_ts": l.created_at,
         })
+
+    # Tanda 35: los PAGOS de Caja, OpenPay y portal (su código está protegido y no escribe aquí) se leen de payments.
+    # Los que ya tienen registro propio (Secretaría) no se repiten.
+    try:
+        ya = {i["registro_id"] for i in items if i["tabla"] == "payments"}
+        pagos = db.execute(text("""
+            SELECT p.id, p.amount, p.status, p.payment_method, p.operation_code, p.origen, p.notes,
+                   coalesce(p.paid_at, p.reviewed_at, p.created_at) AS ts, u.name AS revisor, p.reviewed_by,
+                   -- Caja no guarda al cajero en el pago: se toma la sesión de caja abierta en ese momento (si hay una sola)
+                   (SELECT CASE WHEN count(*) = 1 THEN max(coalesce(ua.nombre_completo, '')) END
+                      FROM sesiones_caja sc LEFT JOIN usuarios_admin ua ON ua.id = sc.usuario_admin_id
+                     WHERE p.origen = 'caja_fisica' AND sc.organization_id = p.organization_id
+                       AND sc.hora_apertura <= p.created_at AND (sc.hora_cierre IS NULL OR sc.hora_cierre >= p.created_at)) AS cajero
+            FROM payments p LEFT JOIN members m ON m.id = p.reviewed_by LEFT JOIN users u ON u.id = m.user_id
+            WHERE p.colegiado_id = :c AND p.status NOT IN ('esperando_pago', 'pendiente_openpay')
+            ORDER BY ts DESC LIMIT :l"""), {"c": colegiado_id, "l": limit}).fetchall()
+        import re as _t35_re
+        for p in pagos:
+            if p.id in ya:
+                continue
+            ts = p.ts
+            if ts is not None and ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            plan = _t35_re.search(r"FRACC-\d{4}-\d+", p.notes or "")
+            origen = {"caja_fisica": "Caja", "portal_openpay": "OpenPay (portal)", "externo_comunicado": "Pago externo"}.get(
+                p.origen or "", p.origen or "Portal")
+            items.append({
+                "id": "pago-%d" % p.id, "tabla": "payments", "registro_id": p.id,
+                "accion": "pago (%s)" % origen,
+                "cambios": {"estado": {"antes": "—", "despues": p.status}},
+                "motivo": " · ".join(x for x in (p.payment_method, ("Op. %s" % p.operation_code) if p.operation_code else None) if x),
+                "plan": plan.group(0) if plan else None,
+                "usuario_id": None,
+                "usuario": p.revisor or (("%s (sesión de caja)" % p.cajero) if p.cajero else None)
+                           or ("OpenPay" if (p.origen or "") == "portal_openpay" else "—"),
+                "fecha": ts.astimezone(PERU_TZ).strftime("%d/%m/%Y %H:%M") if ts else "",
+                "monto": float(p.amount or 0),
+                "_ts": ts,
+            })
+    except Exception as e:
+        logger.warning("Auditoría: no se pudieron leer los pagos del colegiado %s: %s", colegiado_id, e)
+    _min = datetime.min.replace(tzinfo=timezone.utc)
+    items.sort(key=lambda i: (i["_ts"] if i.get("_ts") and i["_ts"].tzinfo else
+                              (i["_ts"].replace(tzinfo=timezone.utc) if i.get("_ts") else _min)), reverse=True)
+    items = items[:limit]
+    for i in items:
+        i.pop("_ts", None)
 
     return {"colegiado_id": colegiado_id, "total": len(items), "logs": items}
 

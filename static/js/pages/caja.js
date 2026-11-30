@@ -750,6 +750,63 @@ async function refrescarCabeceraCol() {
     } catch (e) { /* silencioso: la cabecera queda como estaba */ }
 }
 
+/* ══ TANDA 35: franja de deuda siempre visible + la ficha se actualiza sola tras cada acción ══ */
+function _t35Sol(v) { return 'S/ ' + Number(v || 0).toLocaleString('es-PE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+async function t35FranjaCaja(colId) {
+    const card = document.getElementById('colCard');
+    if (!card || !colId) return;
+    let fr = document.getElementById('t35FranjaCaja');
+    if (!fr) {
+        fr = document.createElement('div');
+        fr.id = 't35FranjaCaja';
+        fr.style.cssText = 'position:sticky;top:0;z-index:30;margin:8px 0;padding:8px 11px;border-radius:10px;' +
+            'background:rgba(15,23,42,.96);border:1px solid rgba(56,189,248,.35);box-shadow:0 4px 14px rgba(0,0,0,.35);' +
+            'font-size:12px;line-height:1.5;color:#e2e8f0;display:none;';
+        card.parentNode.insertBefore(fr, card.nextSibling);
+    }
+    try {
+        const r = await fetch(`/api/secretaria/resumen-deuda/${colId}`, { credentials: 'same-origin' });
+        if (!r.ok) { fr.style.display = 'none'; return; }
+        const d = await r.json();
+        if (!colActual || colActual.id !== colId) return;
+        const plan = d.plan && d.plan.numero ? ` (${_esc(d.plan.numero)})` : '';
+        fr.innerHTML =
+            `<div style="display:flex;flex-wrap:wrap;gap:4px 9px;align-items:baseline;">` +
+            `<span>Deuda ${_esc(d.anio)} <b>${_t35Sol(d.deuda_del_anio)}</b></span><span style="color:#64748b;">+</span>` +
+            `<span>Deuda anterior <b>${_t35Sol(d.deuda_anterior)}</b></span><span style="color:#64748b;">+</span>` +
+            `<span>Saldo de fraccionamiento${plan} <b>${_t35Sol(d.saldo_fraccionamiento)}</b></span><span style="color:#64748b;">=</span>` +
+            `<span style="font-size:13.5px;">TOTAL DE DEUDA <b style="color:#fca5a5;">${_t35Sol(d.total)}</b></span></div>` +
+            (Number(d.por_vencer) > 0
+                ? `<div style="color:#fcd34d;font-size:11px;margin-top:2px;">Por vencer ${_t35Sol(d.por_vencer)} — cuotas del mes en curso y siguientes; no suman al total (se pueden cobrar o fraccionar).</div>`
+                : '');
+        fr.style.display = '';
+    } catch (e) { fr.style.display = 'none'; }
+}
+
+(function _t35AutoRefrescoCaja() {
+    if (window._t35FetchEnvueltoCaja) return;
+    window._t35FetchEnvueltoCaja = true;
+    const _orig = window.fetch.bind(window);
+    let _t = null;
+    window.fetch = async function (url, opts) {
+        const resp = await _orig(url, opts);
+        try {
+            const m = ((opts && opts.method) || 'GET').toUpperCase();
+            const u = String(url || '');
+            if (m !== 'GET' && resp.ok && u.indexOf('/api/') === 0 && u.indexOf('/buscar') < 0 && u.indexOf('/preview') < 0 && colActual) {
+                const id = colActual.id;
+                clearTimeout(_t);
+                _t = setTimeout(() => {
+                    if (!colActual || colActual.id !== id) return;
+                    try { refrescarCabeceraCol(); } catch (e) { /* nada */ }
+                    try { cargarDeudas(id); } catch (e) { /* nada */ }
+                }, 600);
+            }
+        } catch (e) { /* el refresco nunca rompe la acción */ }
+        return resp;
+    };
+})();
+
 /* ══ TANDA 34: propuesta de fraccionamiento pendiente de la cuota inicial (aviso + «Activar plan») ══ */
 async function t34AvisoCaja(colId) {
     const card = document.getElementById('colCard');
@@ -789,6 +846,7 @@ async function t34ActivarCaja(fraccId) {
 function _pintarCabeceraCol(col) {
     document.getElementById('colCard').classList.add('active');
     try { t34AvisoCaja(col.id); } catch (e) { /* tanda 34: aviso de propuesta */ }
+    try { t35FranjaCaja(col.id); } catch (e) { /* tanda 35: franja de deuda */ }
     document.getElementById('colAvatar').textContent = col.apellidos_nombres.split(' ').slice(0, 2).map(n => n[0]).join('');
     document.getElementById('colName').textContent = col.apellidos_nombres;
     document.getElementById('colDetail').textContent = `DNI ${col.dni} · Mat. ${col.codigo_matricula || '-'} · Deuda: S/ ${col.total_deuda.toFixed(2)}`;

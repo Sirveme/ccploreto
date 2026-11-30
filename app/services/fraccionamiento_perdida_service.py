@@ -357,6 +357,16 @@ def marcar_fracc_perdido_core(
                    {"o": fr.organization_id, "d": nueva_id, "f": fracc_id, "s": saldo, "u": user_id,
                     "ds": ("Pérdida de %s: se cierran %d deudas originales y %d cuotas impagas; nace esta deuda por S/ %.2f. "
                            "Motivo: %s" % (fr.numero_solicitud, len(originales), len(cerradas), saldo, motivo))[:500]})
+        # Tanda 35: la pérdida queda en Auditoría (quién, cuándo, motivo, plan, monto).
+        from app.services.fraccionamiento_propuesta import auditar as _t35_auditar
+        _t35_auditar(db, accion="fracc_perdida_declarada", entidad_tipo="fraccionamientos", entidad_id=fracc_id,
+                     colegiado_id=fr.colegiado_id, monto=saldo, actor_id=user_id, org_id=fr.organization_id,
+                     plan=fr.numero_solicitud, motivo=(motivo or "")[:500],
+                     cambios={"estado": {"antes": "activo", "despues": "perdido"},
+                              "deuda_nueva": {"antes": "—", "despues": "%s (S/ %.2f)" % (concepto, saldo)},
+                              "originales_cerradas": {"antes": "—", "despues": len(originales)},
+                              "cuotas_cerradas": {"antes": "—", "despues": len(cerradas)},
+                              "ya_pagado": {"antes": "—", "despues": pagado}})
         # 4) El plan queda perdido, sin saldo propio (lo debe la deuda nueva).
         db.execute(text("""UPDATE fraccionamientos SET estado = 'perdido', saldo_pendiente = 0, fecha_perdida = NOW(),
                              motivo_perdida = :motivo, updated_at = NOW() WHERE id = :fid"""), {"motivo": motivo, "fid": fracc_id})
