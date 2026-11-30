@@ -271,65 +271,165 @@ async def generar_ord(
     return JSONResponse({"ok": True, **resultado, "sincronizacion": "en_progreso"})
 
 
+def _hoy_lima():
+    """Fecha de hoy en Lima (el servidor corre en UTC)."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    return datetime.now(ZoneInfo("America/Lima")).date()
+
+
+def retiro_sincronizacion_habilitada(db, organization_id: int) -> bool:
+    """Interruptor «Parámetros › Retiro › Marcar candidatos a retiro al generar cuotas».
+
+    Por defecto NO (sin la fila en parametros_sistema, o ante cualquier error): el
+    generador no marca ni desmarca candidatos a retiro. Se enciende solo cuando
+    Limber dé su visto bueno al listado.
+    """
+    try:
+        from app.services.parametros_service import get_param
+        v = get_param(db, "retiro", "sincronizacion_habilitada",
+                      org_id=organization_id, default=False)
+        return v is True or str(v).strip().lower() in ("true", "1", "si", "sí", "yes")
+    except Exception:
+        return False
+
+
+def evaluar_candidato_retiro(db, col, org_dict: dict, hoy=None) -> dict:
+    """¿El colegiado es candidato a retiro? (tanda 29; solo lee, no escribe).
+
+    Tres criterios:
+      1. Umbral desde Condiciones: get_config_habilidad → cuotas_para_retiro
+         (preset activo, «retiro_auto_meses»; 24 por defecto).
+      2. Solo cuotas ORDINARIAS pendientes/parciales, VIGENTES o EN COBRANZA
+         (no condonadas, anuladas, fraccionadas ni reemplazadas) y YA VENCIDAS:
+         due_date antes de hoy (hora de Lima). Las históricas importadas no tienen
+         due_date: cuentan como vencidas si su periodo empieza antes del mes actual
+         (o no tiene periodo). Se cuenta por registro de deuda, como el motor.
+      3. debe_retirar del motor de habilidad (evaluar_habilidad).
+    Y no es candidato quien tiene plan de fraccionamiento activo (tabla de planes o
+    marca del colegiado), ni quien tiene «hábil hasta» vigente (hoy o después).
+    """
+    from datetime import datetime, time
+    from zoneinfo import ZoneInfo
+    from sqlalchemy import and_, func, or_, text
+    from app.models_debt_management import Debt
+    from app.routers.pagos_publicos import calcular_deuda_total
+    from app.services.evaluar_habilidad import evaluar_habilidad
+
+    hoy = hoy or _hoy_lima()
+    inicio_hoy = datetime.combine(hoy, time(0, 0), tzinfo=ZoneInfo("America/Lima"))
+    mes_actual = hoy.strftime("%Y-%m")
+
+    vencidas = db.query(Debt).filter(
+        Debt.colegiado_id == col.id,
+        Debt.debt_type == 'cuota_ordinaria',
+        Debt.status.in_(['pending', 'partial']),
+        Debt.estado_gestion.in_(['vigente', 'en_cobranza']),
+        Debt.balance > 0,
+        or_(
+            Debt.due_date < inicio_hoy,
+            and_(Debt.due_date.is_(None),
+                 or_(Debt.periodo.is_(None), func.substr(Debt.periodo, 1, 7) < mes_actual)),
+        ),
+    ).count()
+
+    plan_activo = db.execute(
+        text("SELECT 1 FROM fraccionamientos WHERE colegiado_id = :c AND estado IN ('activo', 'vigente') LIMIT 1"),
+        {"c": col.id},
+    ).first() is not None
+
+    deuda_info = dict(calcular_deuda_total(db, col.id) or {})
+    res = evaluar_habilidad(deuda_info, org_dict, col, db=db)
+    umbral = res.umbral_retiro
+
+    hv = getattr(col, "habilidad_vence", None)
+    hv_fecha = hv.date() if hasattr(hv, "date") else hv
+    habil_vigente = hv_fecha is not None and hv_fecha >= hoy
+
+    if res.tiene_fracc or plan_activo:
+        excluido = "plan de fraccionamiento activo"
+    elif habil_vigente:
+        excluido = f"hábil hasta {hv_fecha.isoformat()}"
+    else:
+        excluido = None
+
+    es_candidato = bool(res.debe_retirar) and vencidas >= umbral and excluido is None
+    return {
+        "es_candidato":     es_candidato,
+        "vencidas":         vencidas,               # ordinarias vencidas y vigentes
+        "pendientes_motor": res.cuotas_vencidas,    # lo que cuenta el motor (sin mirar fecha)
+        "umbral":           umbral,
+        "excluido":         excluido,
+    }
+
+
 def _sincronizar_condiciones(organization_id: int):
     """
     Tarea background: evalúa y actualiza condición de todos los colegiados.
-    - Detecta candidatos a retiro (>= 24 cuotas ordinarias impagas)
-    - Sincroniza hábil/inhábil para el resto
+    - Candidatos a retiro (tanda 29): SOLO si el parámetro «retiro ›
+      sincronizacion_habilitada» = Sí (por defecto No). Regla en
+      evaluar_candidato_retiro: umbral desde Condiciones, solo ordinarias vencidas
+      y vigentes, debe_retirar del motor; nunca con plan activo ni hábil vigente.
+    - Sincroniza hábil/inhábil para el resto (igual que antes).
     """
     print(f"[Sincronizar] INICIANDO org={organization_id}")
     from app.database import SessionLocal
     from app.services.evaluar_habilidad import sincronizar_condicion
     from app.models import Colegiado, Organization
-    from app.models_debt_management import Debt
     import logging
     logger = logging.getLogger(__name__)
- 
-    UMBRAL_RETIRO = 24  # cuotas ordinarias impagas
- 
+
     db = SessionLocal()
     try:
         org = db.query(Organization).filter(Organization.id == organization_id).first()
         org_dict = {"id": org.id, "config": {}} if org else {}
- 
+        retiro_on = retiro_sincronizacion_habilitada(db, organization_id)
+        hoy = _hoy_lima()
+        if not retiro_on:
+            logger.info(f"[Sincronizar] org={organization_id}: candidatos a retiro APAGADO por parámetro")
+
         # Excluir condiciones permanentes — candidato_retiro se re-evalúa siempre
         colegiados = db.query(Colegiado).filter(
             Colegiado.organization_id == organization_id,
             Colegiado.condicion.notin_({'fallecido', 'retirado', 'vitalicio', 'baja', 'suspendido'}),
         ).all()
- 
+
         cambios          = 0
         candidatos       = 0
         rehabilitados    = 0
- 
+
         for col in colegiados:
-            # ── Detectar candidatos a retiro ──────────────────
-            cuotas_impagas = db.query(Debt).filter(
-                Debt.colegiado_id == col.id,
-                Debt.debt_type    == 'cuota_ordinaria',
-                Debt.status.in_(['pending', 'partial']),
-            ).count()
- 
-            if cuotas_impagas >= UMBRAL_RETIRO:
-                if col.condicion != 'candidato_retiro':
-                    col.condicion          = 'candidato_retiro'
-                    col.motivo_inhabilidad = f'{cuotas_impagas} cuotas ordinarias impagas — candidato a retiro'
-                    cambios   += 1
-                    candidatos += 1
-                continue  # No evaluar más condiciones para este colegiado
- 
-            # ── Si era candidato y ya no llega al umbral → re-evaluar ──
-            if col.condicion == 'candidato_retiro':
-                col.condicion          = 'inhabil'
-                col.motivo_inhabilidad = f'Reclasificado desde candidato_retiro ({cuotas_impagas} cuotas impagas)'
-                cambios += 1
- 
+            if retiro_on:
+                # ── Detectar candidatos a retiro ──────────────────
+                ev = evaluar_candidato_retiro(db, col, org_dict, hoy)
+                if ev["es_candidato"]:
+                    if col.condicion != 'candidato_retiro':
+                        col.condicion          = 'candidato_retiro'
+                        col.motivo_inhabilidad = (
+                            f'{ev["vencidas"]} cuotas ordinarias vencidas — candidato a retiro '
+                            f'(umbral {ev["umbral"]})'
+                        )
+                        cambios   += 1
+                        candidatos += 1
+                    continue  # No evaluar más condiciones para este colegiado
+
+                # ── Si era candidato y ya no lo es → re-evaluar ──
+                if col.condicion == 'candidato_retiro':
+                    col.condicion          = 'inhabil'
+                    col.motivo_inhabilidad = (
+                        f'Reclasificado desde candidato_retiro ({ev["vencidas"]} cuotas vencidas'
+                        + (f'; {ev["excluido"]}' if ev["excluido"] else '') + ')'
+                    )
+                    cambios += 1
+            elif col.condicion == 'candidato_retiro':
+                continue  # Interruptor apagado: no se toca a quien ya está marcado
+
             # ── Sincronizar hábil/inhábil normal ─────────────
             if sincronizar_condicion(db, col, org_dict):
                 cambios += 1
                 if col.condicion == 'habil':
                     rehabilitados += 1
- 
+
         db.commit()
         logger.info(
             f"[Sincronizar] org={organization_id} → "
@@ -339,7 +439,7 @@ def _sincronizar_condiciones(organization_id: int):
             f"[Sincronizar] COMPLETADO org={organization_id} → "
             f"{cambios} cambios | {candidatos} candidatos retiro | {rehabilitados} rehabilitados"
         )
- 
+
     except Exception as e:
         logger.error(f"[Sincronizar] Error: {e}")
         print(f"[Sincronizar] ERROR: {e}")
