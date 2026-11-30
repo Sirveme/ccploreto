@@ -3680,3 +3680,44 @@ async def historial_auditoria(
         })
 
     return {"colegiado_id": colegiado_id, "total": len(items), "logs": items}
+
+
+
+# ════════════════════════════════════════════════════════════════════════════════════════════
+# Tanda 27 — Acuerdo 007 al pagar la cuota inicial (desacoplado del cobro)
+#   GET  /api/secretaria/acuerdo-007/estado/{colegiado_id}     ficha — 6 roles de consulta
+#   POST /api/secretaria/acuerdo-007/aplicar/{fraccionamiento_id}   botón — gestión: admin, tesorero, sote
+#   GET  /api/secretaria/acuerdo-007/lista                     pendientes / fallidos / inicial anulada — admin, tesorero, sote
+# ════════════════════════════════════════════════════════════════════════════════════════════
+from app.utils.sesion_api import exigir_roles as _t27_exigir_roles
+
+
+@router.get("/acuerdo-007/estado/{colegiado_id}")
+async def acuerdo007_estado(colegiado_id: int, db: Session = Depends(get_db),
+                            current_member: Member = Depends(_t27_exigir_roles(
+                                "cajero", "secretaria", "tesorero", "admin", "sote", "decano"))):
+    from app.services.condona_007_tras_inicial import estado_colegiado
+    try:
+        return estado_colegiado(db, colegiado_id, current_member.organization_id or 1)
+    except Exception as e:
+        logging.getLogger(__name__).error("[Acuerdo 007] estado del colegiado %s: %s", colegiado_id, e)
+        raise HTTPException(500, "No se pudo evaluar el Acuerdo 007: %s" % str(e).splitlines()[0][:200])
+
+
+@router.post("/acuerdo-007/aplicar/{fraccionamiento_id}")
+async def acuerdo007_aplicar(fraccionamiento_id: int, db: Session = Depends(get_db),
+                             current_member: Member = Depends(_t27_exigir_roles("admin", "tesorero", "sote"))):
+    from app.services.condona_007_tras_inicial import aplicar_plan
+    r = aplicar_plan(db, fraccionamiento_id, current_member.user_id, origen="boton:%s" % current_member.role)
+    if not r.get("ok") and r.get("estado") == "fallido":
+        raise HTTPException(500, r["mensaje"])
+    if not r.get("ok"):
+        raise HTTPException(409, r["mensaje"])
+    return r
+
+
+@router.get("/acuerdo-007/lista")
+async def acuerdo007_lista(db: Session = Depends(get_db),
+                           current_member: Member = Depends(_t27_exigir_roles("admin", "tesorero", "sote"))):
+    from app.services.condona_007_tras_inicial import listar
+    return listar(db, current_member.organization_id or 1)

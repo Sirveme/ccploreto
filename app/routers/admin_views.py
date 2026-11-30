@@ -223,3 +223,15 @@ async def admin_config_page(
         "stats": stats
     }
 )
+
+
+# Tanda 27 — Acuerdo 007: pendientes y fallidos (lista para admin y tesorero; sote = mantenedor)
+@router.get("/admin/acuerdo-007", response_class=HTMLResponse)
+async def admin_acuerdo007_page(
+    request: Request,
+    member: Member = Depends(get_current_member),
+    db: Session = Depends(get_db),
+):
+    if member.role not in ("admin", "tesorero", "sote"):
+        raise HTTPException(403, "Acceso restringido a administración y tesorería")
+    return templates.TemplateResponse("pages/admin/acuerdo007.html", {"request": request, "role": member.role})

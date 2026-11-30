@@ -345,7 +345,8 @@ window.fetch = function (input, init) {
         const metodo = String((init && init.method) || (input && typeof input === 'object' && input.method) || 'GET').toUpperCase();
         let ruta = typeof input === 'string' ? input : ((input && input.url) || String(input || ''));
         if (ruta.startsWith(location.origin)) ruta = ruta.slice(location.origin.length);
-        const permitida = _T23_PERMITIDAS.includes(ruta.split('?')[0]);
+        const permitida = _T23_PERMITIDAS.includes(ruta.split('?')[0])
+            || ruta.startsWith('/api/secretaria/acuerdo-007/');   // tanda 27: condonar no es cobrar
         if (metodo !== 'GET' && metodo !== 'HEAD' && ruta.startsWith('/api/') && !permitida) {
             toast(_T23_MSG, 'err');
             return Promise.resolve(new Response(JSON.stringify({ detail: _T23_MSG }),
@@ -2662,6 +2663,62 @@ async function agregarConstanciaCaja() {
 let _modalSit = null;   // datos de situación cargados
 
 /* ── ABRIR MODAL ─────────────────────────────────────────────────── */
+
+/* ══════════════════════════════════════════════════
+   TANDA 27 — ACUERDO 007 EN LA FICHA (al pagar la cuota inicial; desacoplado del cobro)
+   Estado: qué se condona, si ya se aplicó, último fallo. Botón «Aplicar Acuerdo 007»: admin, tesorero, sote.
+   ══════════════════════════════════════════════════ */
+function _t27PuedeAplicar() { return ['admin', 'tesorero', 'sote'].includes(String(window.CAJA_ROL || '')); }
+async function _t27Montar(colId) {
+    const host = document.getElementById('modal-inhabil-inner');
+    if (!host || !colId) return;
+    let box = document.getElementById('t27-acuerdo');
+    if (!box) { box = document.createElement('div'); box.id = 't27-acuerdo'; host.appendChild(box); }
+    box.style.cssText = 'margin:10px 16px 16px;padding:10px 12px;border-radius:10px;font-size:12px;' +
+        'border:1px solid rgba(34,197,94,.3);background:rgba(34,197,94,.06);color:#cbd5e1';
+    box.innerHTML = 'Acuerdo 007: consultando…';
+    let d;
+    try {
+        const r = await fetch(`/api/secretaria/acuerdo-007/estado/${colId}`);
+        d = await r.json();
+        if (!r.ok) throw new Error((d && d.detail) || r.status);
+    } catch (e) {
+        box.style.borderColor = 'rgba(239,68,68,.5)'; box.style.background = 'rgba(239,68,68,.08)';
+        box.innerHTML = `<strong style="color:#fca5a5">Acuerdo 007: no se pudo evaluar.</strong> ${_esc(String(e.message || e))}`;
+        return;
+    }
+    const p = d.plan;
+    const lista = (d.condonables || []).map(c => `<div>• ${_esc(c.concepto || '')} ${_esc(c.periodo || '')} — ${_soles(c.monto)}</div>`).join('');
+    let estado = '';
+    if (!d.vigente) estado = 'El Acuerdo no está vigente hoy.';
+    else if (p && p.aplicado) estado = `<span style="color:#4ade80">✓ Aplicado: ${p.aplicado.deudas} deuda(s), ${_soles(p.aplicado.monto)}</span>`;
+    else if (!d.condonables || !d.condonables.length) estado = 'No hay deudas condonables.';
+    else if (!p) estado = `Se condonarán ${_soles(d.total)} cuando fraccione y pague la cuota inicial.`;
+    else if (!p.inicial_pagada) estado = `Se condonarán ${_soles(d.total)} al pagar la cuota inicial del plan ${_esc(p.codigo || '')}.`;
+    else estado = `<span style="color:#f9c64a">Pendiente: inicial pagada; falta aplicar (${_soles(d.total)}).</span>`;
+    const fallo = (p && p.ultimo_fallo && !p.aplicado) ? `<div style="color:#fca5a5;margin-top:4px">⚠ Último intento falló: ${_esc(p.ultimo_fallo.motivo)}</div>` : '';
+    const boton = (d.puede_aplicar && _t27PuedeAplicar() && p)
+        ? `<button type="button" id="t27-aplicar" style="margin-top:8px;padding:6px 12px;border:0;border-radius:8px;background:#16a34a;color:#fff;cursor:pointer">Aplicar Acuerdo 007</button>` : '';
+    box.innerHTML = `<div style="font-weight:700;color:#4ade80;margin-bottom:2px">Acuerdo 007 · ${_esc(d.sustento || '')}</div>
+        <div>${estado}</div>${lista && !(p && p.aplicado) ? `<div style="margin-top:4px;color:#94a3b8">${lista}</div>` : ''}${fallo}${boton}
+        <div id="t27-msg" style="margin-top:4px"></div>`;
+    const b = document.getElementById('t27-aplicar');
+    if (b) b.onclick = async () => {
+        b.disabled = true; b.textContent = 'Aplicando…';
+        const m = document.getElementById('t27-msg');
+        try {
+            const r = await fetch(`/api/secretaria/acuerdo-007/aplicar/${p.id}`, { method: 'POST' });
+            const x = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(x.detail || ('error ' + r.status));
+            m.innerHTML = `<span style="color:#4ade80">${_esc(x.mensaje || 'Aplicado')}</span>`;
+            setTimeout(() => _t27Montar(colId), 600);
+        } catch (e) {
+            m.innerHTML = `<span style="color:#fca5a5">⚠ ${_esc(String(e.message || e))}</span>`;
+            b.disabled = false; b.textContent = 'Aplicar Acuerdo 007';
+        }
+    };
+}
+
 async function abrirModalInhabil(col) {
     // Crear backdrop + modal si no existe
     let bg = document.getElementById('modal-inhabil-bg');
@@ -2695,6 +2752,7 @@ async function abrirModalInhabil(col) {
         if (typeof CondicionesFracc !== 'undefined' && !_modalSit.califica_fraccionamiento && !_modalSit.plan_activo)
             CondicionesFracc.pintarMinimo('msim-min-linea', _modalSit.total);   // tanda 14
         _initSimulador(_modalSit.total);
+        try { _t27Montar(_modalSit.colegiado && _modalSit.colegiado.id); } catch (e) { console.error('[Acuerdo 007]', e); }   // tanda 27
         _startNotifAnim();
     } catch(e) {
         document.getElementById('modal-inhabil-inner').innerHTML =

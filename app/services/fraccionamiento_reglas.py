@@ -72,7 +72,26 @@ def reglas(db, organization_id: int = 1) -> dict:
         "nombres_conceptos": nombres,
         "ordinarias_futuras": modo if modo in ("incluir", "opcional", "excluir") else "incluir",
         "vencidas_obligatorias": bool(R["ordinarias_vencidas_obligatorias"]),
+        # Tanda 27: Acuerdo 007 — las deudas condonables NO entran al plan (se condonan al pagar la inicial).
+        "_db": db, "_org": organization_id, "_cache_007": {},
     }
+
+
+def _condonables_007(R: dict, colegiado_id: int):
+    """Ids que el Acuerdo 007 condona para el colegiado (cacheado por colegiado). None si NO se pudo evaluar
+    (el error queda en logs y la pantalla/servidor lo muestran como motivo: nunca en silencio)."""
+    cache = R.setdefault("_cache_007", {})
+    if colegiado_id in cache:
+        return cache[colegiado_id]
+    try:
+        from app.services.servicio_condona_007 import ids_condonables
+        cache[colegiado_id] = ids_condonables(R["_db"], colegiado_id, R.get("_org") or 1)
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).error("[Acuerdo 007] no se pudo evaluar para el colegiado %s: %s", colegiado_id, e)
+        R["error_007"] = "%s: %s" % (type(e).__name__, str(e).splitlines()[0][:200] if str(e) else "")
+        cache[colegiado_id] = None
+    return cache[colegiado_id]
 
 
 def evaluar_deuda(debt, R: dict, hoy: date = None) -> dict:
@@ -83,6 +102,15 @@ def evaluar_deuda(debt, R: dict, hoy: date = None) -> dict:
             "fraccionable": True, "motivo_no_fraccionable": None, "marcada": True}
     if (getattr(debt, "origen", None) or "") in _ORIGENES_INTERNOS:
         return base
+    # Tanda 27: Acuerdo 007 (si hay base y la deuda es de un colegiado)
+    if R.get("_db") is not None and getattr(debt, "colegiado_id", None) is not None and getattr(debt, "id", None) is not None:
+        s7 = _condonables_007(R, debt.colegiado_id)
+        if s7 is None:
+            return dict(base, fraccionable=False, preseleccionada=False,
+                        motivo_no_fraccionable="no se pudo evaluar el Acuerdo 007 (%s); avise a Soporte" % R.get("error_007", "error"))
+        if debt.id in s7:
+            return dict(base, fraccionable=False, mostrar=False, preseleccionada=False,
+                        motivo_no_fraccionable="se condona por el Acuerdo 007 al pagar la cuota inicial")
     debt_type = getattr(debt, "debt_type", None) or ""
     if debt_type in R["tipos_excluidos"]:
         return dict(base, fraccionable=False, mostrar=False, preseleccionada=False,

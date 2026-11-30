@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Acuerdo 007 — pendientes y fallidos</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #0f1117; color: #e2e8f0; }
+  main { max-width: 1000px; margin: 0 auto; padding: 20px; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .nota { color: #94a3b8; font-size: 12px; margin-bottom: 16px; }
+  h2 { font-size: 14px; margin: 18px 0 6px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid rgba(255,255,255,.07); }
+  th { color: #94a3b8; font-weight: 600; }
+  .vacio { color: #64748b; font-size: 12px; padding: 6px 0; }
+  .falla { color: #fca5a5; }
+  .anul { color: #f9c64a; }
+  button { padding: 4px 10px; border: 0; border-radius: 6px; background: #16a34a; color: #fff; cursor: pointer; font-size: 12px; }
+  button[disabled] { opacity: .5; cursor: default; }
+  .msg { font-size: 11px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Acuerdo 007 · pendientes y fallidos</h1>
+  <div class="nota" id="nota">Planes con la cuota inicial pagada a los que falta aplicar la condonación.
+    La condonación es aparte del cobro: aplíquela con el botón (o con el barrido automático, si está encendido en Parámetros).</div>
+
+  <h2>Pendientes</h2>
+  <div id="pendientes"></div>
+  <h2 class="falla">Fallidos (el último intento falló)</h2>
+  <div id="fallidos"></div>
+  <h2 class="anul">Inicial anulada con condonación aplicada (no se revierte)</h2>
+  <div id="anuladas"></div>
+</main>
+<script>
+(function () {
+  'use strict';
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const soles = v => 'S/ ' + Number(v || 0).toFixed(2);
+  function tabla(filas, conBoton, extra) {
+    if (!filas.length) return '<div class="vacio">Ninguno.</div>';
+    return '<table><tr><th>Matrícula</th><th>Colegiado</th><th>Plan</th><th>Deudas</th><th>Monto</th>' +
+      (extra ? '<th>' + esc(extra.titulo) + '</th>' : '') + (conBoton ? '<th></th>' : '') + '</tr>' +
+      filas.map(f => '<tr><td>' + esc(f.matricula) + '</td><td>' + esc(f.nombre) + '</td><td>' + esc(f.plan) + '</td><td>' + esc(f.deudas) +
+        '</td><td>' + soles(f.monto != null ? f.monto : f.condonado) + '</td>' + (extra ? '<td class="falla">' + esc(f[extra.campo] || '') + '</td>' : '') +
+        (conBoton ? '<td><button data-f="' + f.fraccionamiento_id + '">Aplicar</button><div class="msg"></div></td>' : '') + '</tr>').join('') +
+      '</table>';
+  }
+  async function cargar() {
+    const r = await fetch('/api/secretaria/acuerdo-007/lista', { credentials: 'same-origin' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { document.getElementById('pendientes').innerHTML = '<div class="falla">No se pudo cargar: ' + esc(d.detail || r.status) + '</div>'; return; }
+    document.getElementById('nota').insertAdjacentHTML('beforeend', '<br>Barrido automático: <strong>' + (d.barrido_activo ? 'ENCENDIDO' : 'apagado') + '</strong>.');
+    document.getElementById('pendientes').innerHTML = tabla(d.pendientes || [], true);
+    document.getElementById('fallidos').innerHTML = tabla(d.fallidos || [], true, { titulo: 'Motivo', campo: 'motivo' });
+    document.getElementById('anuladas').innerHTML = tabla(d.inicial_anulada_con_condonacion || [], false, { titulo: 'Estado', campo: 'estado' });
+    document.querySelectorAll('button[data-f]').forEach(b => b.onclick = async () => {
+      b.disabled = true; const m = b.nextElementSibling; m.textContent = 'Aplicando…';
+      const x = await fetch('/api/secretaria/acuerdo-007/aplicar/' + b.dataset.f, { method: 'POST', credentials: 'same-origin' });
+      const j = await x.json().catch(() => ({}));
+      m.innerHTML = x.ok ? '<span style="color:#4ade80">' + esc(j.mensaje) + '</span>' : '<span class="falla">' + esc(j.detail || x.status) + '</span>';
+      if (!x.ok) b.disabled = false;
+    });
+  }
+  cargar();
+})();
+</script>
+</body>
+</html>

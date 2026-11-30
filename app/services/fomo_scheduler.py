@@ -57,6 +57,15 @@ def iniciar_scheduler():
             replace_existing=True,
             max_instances=1,
         )
+        # Tanda 27: Acuerdo 007 tras la cuota inicial — cada 5 min. Apagado por defecto: solo actúa si el
+        # parámetro acuerdo_007.barrido_activo = Sí (se enciende en el sandbox para probar).
+        scheduler.add_job(
+            job_acuerdo007_barrido,
+            trigger=IntervalTrigger(minutes=5),
+            id="acuerdo007_barrido",
+            replace_existing=True,
+            max_instances=1,
+        )
         scheduler.start()
         logger.info("[FOMO] Scheduler iniciado — fomo 1h + resúmenes 1h + asambleas 30min "
                     "+ aportes (cierre 01:30, recálculo 02:00)")
@@ -407,3 +416,15 @@ async def fomo_activar(
 
     return JSONResponse({"ok": True, "mensaje": fomo["mensaje"]})
 """
+
+def job_acuerdo007_barrido():
+    """Tanda 27: aplica el Acuerdo 007 a los planes con la inicial pagada (solo si barrido_activo = Sí)."""
+    try:
+        from app.services.condona_007_tras_inicial import barrido
+        r = barrido()
+        if r.get("procesados"):
+            logger.info("[Acuerdo 007] barrido: %s planes procesados", r["procesados"])
+        if r.get("error"):
+            logger.error("[Acuerdo 007] barrido con error: %s", r["error"])
+    except Exception as e:
+        logger.error("[Acuerdo 007] el barrido no pudo correr: %s", e)

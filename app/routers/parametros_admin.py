@@ -138,6 +138,23 @@ def guardar_parametro(
                                                                        else "positivo (desde 1)"))
         valor = int(_f)
 
+    # Tanda 27: Acuerdo 007 — vigencia en fecha AAAA-MM-DD; tope de multas = año entero.
+    if seccion == "acuerdo_007":
+        from datetime import date as _t27_date
+        if clave in ("vigencia_desde", "vigencia_hasta"):
+            try:
+                valor = _t27_date.fromisoformat(str(valor).strip()[:10]).isoformat()
+            except Exception:
+                raise HTTPException(400, "Escriba la fecha como AAAA-MM-DD (por ejemplo 2027-12-31).")
+        elif clave == "tope_multas_anio":
+            try:
+                _a = float(valor)
+            except (TypeError, ValueError):
+                raise HTTPException(400, "Escriba un año (por ejemplo 2019).")
+            if _a != int(_a) or not (1900 <= _a <= 2100):
+                raise HTTPException(400, "Escriba un año entero (por ejemplo 2019).")
+            valor = int(_a)
+
     # Conciliación de deuda: firmas 1/2/3 y roles válidos (nunca sote), coherentes entre sí.
     if seccion == "conciliacion":
         from app.services.conciliacion_deuda_service import validar_parametro
