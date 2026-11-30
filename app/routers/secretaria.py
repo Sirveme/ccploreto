@@ -181,23 +181,9 @@ async def buscar_colegiado(
     current_member: Member = Depends(require_secretaria),
 ):
     """Busca colegiados por DNI, código de matrícula o nombre."""
-    q = q.strip()
-    query = db.query(Colegiado)
-
-    if q.isdigit() and len(q) >= 7:
-        query = query.filter(Colegiado.dni == q)
-    elif "-" in q:
-        query = query.filter(Colegiado.codigo_matricula == q)
-    else:
-        query = query.filter(
-            or_(
-                Colegiado.apellidos_nombres.ilike(f"%{q}%"),
-                Colegiado.dni.contains(q),
-                Colegiado.codigo_matricula.contains(q),
-            )
-        )
-
-    colegiados = query.limit(20).all()
+    # Tanda 30: buscador ÚNICO (matrícula con cualquier prefijo, DNI y nombre parciales).
+    from app.services.buscador_colegiado import buscar_colegiados
+    colegiados = buscar_colegiados(db, q, limit=20)
 
     # Tanda 9: la deuda del buscador es LA misma que la ficha y la habilidad
     # (deuda_total_colegiado). Antes sumaba el monto ORIGINAL de toda deuda pendiente,

@@ -247,7 +247,9 @@ async def sote_buscar_colegiado(
 
     if q and len(q.strip()) >= 2:
         termino = q.strip()
-        es_dni = termino.isdigit()
+        # Tanda 30: buscador ÚNICO (matrícula con cualquier prefijo, DNI y nombre parciales).
+        from app.services.buscador_colegiado import ids_buscar
+        _ids = ids_buscar(db, termino, organization_id=org_id, limit=30) or [0]
 
         sql = """
             SELECT c.id, c.codigo_matricula, c.apellidos_nombres, c.dni,
@@ -259,16 +261,8 @@ async def sote_buscar_colegiado(
             LEFT JOIN users u ON u.id = m.user_id
             WHERE c.organization_id = :org
         """
-        params = {"org": org_id}
-
-        if es_dni:
-            sql += " AND c.dni ILIKE :q"
-            params["q"] = f"%{termino}%"
-        else:
-            sql += " AND c.apellidos_nombres ILIKE :q"
-            params["q"] = f"%{termino}%"
-
-        sql += " ORDER BY c.apellidos_nombres LIMIT 30"
+        params = {"org": org_id, "ids": _ids}
+        sql += " AND c.id = ANY(:ids) ORDER BY array_position(CAST(:ids AS int[]), c.id) LIMIT 30"
         colegiados = db.execute(text(sql), params).fetchall()
 
     return templates.TemplateResponse("pages/sote/partials/colegiados.html", {

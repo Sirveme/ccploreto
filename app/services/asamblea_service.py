@@ -57,15 +57,10 @@ def buscar_colegiado(db: Session, org_id: int, q: str):
         rows = base.filter(Colegiado.dni == dni).all()
         if rows:
             return rows
-    # 2) Matrícula exacta
-    rows = base.filter(func.upper(Colegiado.codigo_matricula) == q.upper()).all()
-    if rows:
-        return rows
-    # 3) Nombre/apellido: todas las palabras deben aparecer
-    filtro = base
-    for palabra in [p for p in q.split() if p]:
-        filtro = filtro.filter(Colegiado.apellidos_nombres.ilike("%" + palabra + "%"))
-    return filtro.order_by(Colegiado.apellidos_nombres).limit(15).all()
+    # 2) y 3) Tanda 30: buscador ÚNICO (matrícula con cualquier prefijo, DNI y nombre parciales;
+    #    la coincidencia exacta de matrícula sale primero).
+    from app.services.buscador_colegiado import buscar_colegiados
+    return buscar_colegiados(db, q, organization_id=org_id, limit=15)
 
 
 def estado_registro(db: Session, asamblea_id: int, colegiado_id: int):

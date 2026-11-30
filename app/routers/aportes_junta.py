@@ -505,13 +505,9 @@ async def buscar_colegiado(
     q = (q or "").strip()
     if len(q) < 2:
         return JSONResponse({"resultados": []})
-    filas = db.execute(text("""
-        SELECT id, codigo_matricula, apellidos_nombres, dni, fecha_colegiatura
-        FROM colegiados
-        WHERE organization_id = :org
-          AND (codigo_matricula ILIKE :q OR dni ILIKE :q OR apellidos_nombres ILIKE :qn)
-        ORDER BY apellidos_nombres LIMIT 15
-    """), {"org": ORG_CCPL, "q": f"%{q}%", "qn": f"%{q}%"}).fetchall()
+    # Tanda 30: buscador ÚNICO (matrícula con cualquier prefijo, DNI y nombre parciales).
+    from app.services.buscador_colegiado import buscar_colegiados
+    filas = buscar_colegiados(db, q, organization_id=ORG_CCPL, limit=15)
     return JSONResponse({"resultados": [{
         "id": r.id, "codigo_matricula": r.codigo_matricula,
         "apellidos_nombres": r.apellidos_nombres, "dni": r.dni,

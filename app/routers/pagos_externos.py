@@ -162,20 +162,10 @@ async def buscar_colegiado(
     db: Session = Depends(get_db),
     current_member: Member = Depends(require_captura),
 ):
-    q = q.strip()
-    query = db.query(Colegiado)
-    if q.isdigit() and len(q) >= 7:
-        query = query.filter(Colegiado.dni == q)
-    elif "-" in q:
-        query = query.filter(Colegiado.codigo_matricula == q)
-    else:
-        query = query.filter(or_(
-            Colegiado.apellidos_nombres.ilike(f"%{q}%"),
-            Colegiado.dni.contains(q),
-            Colegiado.codigo_matricula.contains(q),
-        ))
+    # Tanda 30: buscador ÚNICO (matrícula con cualquier prefijo, DNI y nombre parciales).
+    from app.services.buscador_colegiado import buscar_colegiados
     resultados = []
-    for col in query.limit(20).all():
+    for col in buscar_colegiados(db, q, limit=20):
         resultados.append({
             "id": col.id,
             "dni": col.dni or "",
