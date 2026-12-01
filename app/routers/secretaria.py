@@ -1568,6 +1568,73 @@ class MarcarPerdidoSchema(BaseModel):
     motivo: str = Field(..., min_length=10, max_length=500)
 
 
+# ── Tanda 38: aviso de diferencias con cifras ───────────────────────────────────────────────────────────
+# Plan MIGRADO = creado antes del 1-ago-2026 Y sin deudas enlazadas (decisión de Duilio, 30-nov): no hay detalle de
+# sus deudas; no es una diferencia. Propuesta (tanda 34): sus deudas se enlazan al pagar la inicial; tampoco lo es.
+# No son diferencias: céntimos de planes antiguos con cuotas decimales (< S/ 1) ni la cuota inicial que los planes
+# antiguos no guardaban entre sus cuotas (la diferencia es exactamente la inicial). Solo lectura: no cambia cifras.
+_T38_CORTE_MIGRADO = date(2026, 8, 1)
+_T38_NOTA_MIGRADO = "Plan migrado, sin detalle de deudas."
+_T38_NOTA_PROPUESTA = "Propuesta: las deudas se enlazan al pagar la cuota inicial."
+_T38_TOL_CENTIMOS = 1.00
+
+
+def _t38_sol(x) -> str:
+    v = round(float(x or 0), 2)
+    return "S/ " + ("{:,.0f}".format(v) if v == int(v) else "{:,.2f}".format(v))
+
+
+def _t38_dif(tipo, que, plan_txt, plan, otra_txt, otra, unidad="soles"):
+    dif = round(float(otra) - float(plan), 2)
+    if unidad == "soles":
+        texto = "%s: %s %s · %s %s · diferencia %s" % (que, plan_txt, _t38_sol(plan), otra_txt, _t38_sol(otra),
+                                                       _t38_sol(abs(dif)))
+    else:
+        texto = "%s: %s %d · %s %d · diferencia %d" % (que, plan_txt, int(plan), otra_txt, int(otra), int(abs(dif)))
+    return {"tipo": tipo, "texto": texto, "cifra_plan": round(float(plan), 2), "cifra_comparada": round(float(otra), 2),
+            "diferencia": dif, "unidad": unidad}
+
+
+def _t38_es_migrado(fr, originales) -> bool:
+    creado = getattr(fr, "created_at", None)
+    if creado is None or originales:
+        return False
+    creado = creado.date() if hasattr(creado, "date") else creado
+    return creado < _T38_CORTE_MIGRADO
+
+
+def _t38_nota(fr, originales):
+    if (fr.estado or "") == "propuesta":
+        return _T38_NOTA_PROPUESTA
+    if _t38_es_migrado(fr, originales):
+        return _T38_NOTA_MIGRADO
+    return None
+
+
+def _t38_diferencias(fr, originales, cuotas, header_total, suma_cuotas, suma_originales, suma_originales_saldo):
+    if (fr.estado or "") == "propuesta":
+        return []          # la propuesta solo guarda la inicial y enlaza sus deudas al activarse
+    difs = []
+    inicial = round(float(fr.cuota_inicial or 0), 2)
+    if header_total > 0 and cuotas and abs(suma_cuotas - header_total) > 0.01:
+        centimos = abs(suma_cuotas - header_total) < _T38_TOL_CENTIMOS
+        inicial_sin_cuota = inicial > 0 and abs(suma_cuotas + inicial - header_total) <= 0.01
+        if not centimos and not inicial_sin_cuota:
+            difs.append(_t38_dif("cuotas", "Total del plan y suma de sus cuotas", "plan", header_total,
+                                 "cuotas", suma_cuotas))
+    if header_total > 0 and originales and abs(suma_originales - header_total) > 0.01 \
+            and abs(suma_originales_saldo - header_total) > 0.01:
+        difs.append(_t38_dif("deudas", "Total del plan y deudas enlazadas", "plan", header_total,
+                             "deudas enlazadas", suma_originales))
+    if (fr.num_cuotas or 0) == 0 and cuotas:
+        difs.append(_t38_dif("num_cuotas", "Número de cuotas", "el plan dice", 0, "registradas", len(cuotas),
+                             unidad="cuotas"))
+    if not originales and not _t38_es_migrado(fr, originales):
+        difs.append(_t38_dif("sin_deudas", "El plan no tiene enlazadas las deudas que reemplazó", "plan",
+                             header_total, "deudas enlazadas", 0))
+    return difs
+
+
 @router.get("/fraccionamientos-detalle/{colegiado_id}")
 async def fraccionamientos_detalle(
     colegiado_id: int,
@@ -1580,7 +1647,7 @@ async def fraccionamientos_detalle(
     - Deudas originales vinculadas (via fraccionamiento_id_origen)
     - Cuotas generadas por el fracc (via fraccionamiento_id)
     - Totales calculados
-    - Inconsistencias detectadas (4 tipos)
+    - Inconsistencias detectadas (4 tipos), con cifras (tanda 38); nota aparte para plan migrado o propuesta
     """
     fraccs = db.execute(text("""
         SELECT id, numero_solicitud, deuda_total_original, cuota_inicial,
@@ -1593,9 +1660,8 @@ async def fraccionamientos_detalle(
         ORDER BY created_at DESC
     """), {"cid": colegiado_id}).fetchall()
 
-    # Tanda 8: el detalle de las diferencias solo lo ven admin y sote (en lenguaje claro);
-    # cajera y secretaria ven un aviso simple.
-    ve_detalle = (getattr(current_member, "role", "") or "") in ("admin", "sote")
+    # Tanda 38 (decisión de Duilio, 30-nov): TODOS los roles ven qué difiere y por cuánto (antes, tanda 8, solo
+    # admin/sote). El plan migrado y la propuesta no son diferencias: llevan un texto aparte, sin ⚠.
     AVISO_SIMPLE = "Este plan tiene diferencias en sus cifras; consulte con Administración."
 
     resultado = []
@@ -1629,30 +1695,12 @@ async def fraccionamientos_detalle(
         suma_cuotas = sum(float(c.amount or 0) for c in cuotas)
         header_total = float(fr.deuda_total_original or 0)
 
-        inconsistencias = []
-        if header_total > 0 and abs(suma_cuotas - header_total) > 0.01 and cuotas:
-            inconsistencias.append(
-                f"El total del plan (S/ {header_total:,.2f}) no coincide con la suma "
-                f"de sus cuotas (S/ {suma_cuotas:,.2f})."
-            )
-        if header_total > 0 and originales and abs(suma_originales - header_total) > 0.01 \
-                and abs(suma_originales_saldo - header_total) > 0.01:
-            inconsistencias.append(
-                f"Las deudas que absorbió el plan suman S/ {suma_originales:,.2f}, "
-                f"pero el plan es por S/ {header_total:,.2f}."
-            )
-        if (fr.num_cuotas or 0) == 0 and cuotas:
-            inconsistencias.append(
-                f"El plan figura sin cuotas mensuales, pero tiene {len(cuotas)} cuotas registradas."
-            )
-        if not originales:
-            inconsistencias.append(
-                "El plan no tiene enlazadas las deudas que reemplazó (plan migrado o "
-                "cargado a mano): no se puede comprobar de qué deudas proviene."
-            )
-        hay_diferencias = bool(inconsistencias)
-        if not ve_detalle:
-            inconsistencias = []
+        # Tanda 38: cada diferencia dice qué se compara, la cifra del plan, la otra cifra y la diferencia.
+        diferencias = _t38_diferencias(fr, originales, cuotas, header_total, suma_cuotas,
+                                       suma_originales, suma_originales_saldo)
+        nota = _t38_nota(fr, originales)
+        inconsistencias = [d["texto"] for d in diferencias]
+        hay_diferencias = bool(diferencias)
 
         resultado.append({
             "id": fr.id,
@@ -1717,8 +1765,11 @@ async def fraccionamientos_detalle(
                 ), 2),
             },
             "inconsistencias": inconsistencias,
+            "diferencias": diferencias,            # tanda 38: estructurado (cifra del plan, la otra cifra, diferencia)
             "hay_diferencias": hay_diferencias,
             "aviso": AVISO_SIMPLE if hay_diferencias else None,
+            "nota": nota,                          # tanda 38: plan migrado / propuesta (texto aparte, no es diferencia)
+            "migrado": nota == _T38_NOTA_MIGRADO,
         })
 
     return {
