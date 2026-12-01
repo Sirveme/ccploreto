@@ -66,6 +66,10 @@
             <button class="hdr-btn" id="btnEgreso" onclick="cambiarTab('egresos')" style="display:none;" title="Egresos">💸</button>
             <button class="hdr-btn" id="btnExportComprob" onclick="exportarComprobantesDia()" style="display:none;" title="Exportar comprobantes del día a Excel">📊</button>
             <button class="hdr-btn danger" id="btnCerrar" onclick="mostrarCierreCaja()" style="display:none;" title="Cerrar caja">🔒</button>
+            <!-- Tanda 40: actas de conciliación que esperan MI firma (solo roles firmantes; lo pinta actas-por-firmar.js) -->
+            <a class="hdr-btn" id="actasPorFirmar" href="/conciliacion-deuda/actas"
+               style="display:none;align-items:center;gap:4px;text-decoration:none;color:#fbbf24;border-color:rgba(251,191,36,.55);font-weight:700;white-space:nowrap;"
+               title="Actas esperando tu firma"></a>
             <span class="header-time" id="horaActual">--:--</span>
             <div class="hdr-menu">
                 <button class="hdr-btn" onclick="toggleMenu()" title="Opciones">☰</button>
@@ -987,6 +991,7 @@
 <script>window.CCPL_INST = {{ inst|tojson }};</script>
 <script src="/static/js/pages/caja.js?v={{ asset_v('js/pages/caja.js') }}"></script>
 <script src="/static/js/pages/caja_correccion.js?v={{ asset_v('js/pages/caja_correccion.js') }}"></script>
+<script src="/static/js/modules/actas-por-firmar.js?v={{ asset_v('js/modules/actas-por-firmar.js') }}"></script>
 <!-- zClaude-95: módulo Bingazo. Expone window.BingazoPanel.
      Wiring: BingazoPanel.montarFicha(colegiadoId, contenedor) en la ficha del
      colegiado; BingazoPanel.mostrarActivacion() en el botón "Activar Bingazo". -->
