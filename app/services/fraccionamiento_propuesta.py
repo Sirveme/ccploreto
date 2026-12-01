@@ -185,11 +185,23 @@ def info_colegiado(db: Session, colegiado_id: int) -> dict:
         "inicial_debt_id": ini.id if ini else None, "inicial_pagada": pagada,
         "vence": "hoy a las 23:59" if creada == hoy_lima() else "vencida (se descarta en el próximo barrido)",
         "ultimo_fallo": {"motivo": f.descripcion, "fecha": f.created_at.astimezone(TZ_LIMA).strftime("%d/%m/%Y %H:%M")} if f else None,
+        "refinanciamiento": _t37_info(db, p.id),
         "aviso": ("Propuesta de fraccionamiento pagada: se activa en minutos (o con «Activar plan»)." if pagada else
                   "Propuesta de fraccionamiento pendiente de pago de la cuota inicial (S/ %.2f). La deuda total no suma "
                   "la inicial: ya está en las deudas originales. Si no se paga hoy, la propuesta se descarta sola."
                   % float(p.cuota_inicial or 0)),
     }
+
+
+def _t37_info(db: Session, fracc_id: int):
+    """Tanda 37: si la propuesta es un refinanciamiento, su cadena y su aprobación (None si no lo es)."""
+    try:
+        from types import SimpleNamespace as _NS
+        from app.services.fraccionamiento_refinanciar_service import info_plan
+        return info_plan(db, _NS(id=fracc_id, estado=ESTADO_PROPUESTA))
+    except Exception as e:
+        logger.error("[propuesta] no se pudo leer el refinanciamiento de %s: %s", fracc_id, e)
+        return None
 
 
 def listar(db: Session, org_id: int = 1) -> list:
@@ -227,19 +239,28 @@ def _activar_core(db: Session, fracc, *, usuario_id=None, origen: str = "barrido
     rel = db.execute(text("""SELECT debt_id, descripcion FROM debt_actions
                              WHERE fraccionamiento_id = :f AND tipo = :t ORDER BY id"""),
                      {"f": fracc.id, "t": TIPO_RELACION}).fetchall()
-    if not rel:
-        raise _NoSeActiva("La propuesta no tiene deudas originales registradas.")
-    nota_audit = rel[0].descripcion or ""
-    originales = db.query(Debt).filter(Debt.id.in_([r.debt_id for r in rel])).with_for_update().all()
-    malas = [d for d in originales if (d.status or "") not in ("pending", "partial")
-             or (d.estado_gestion or "vigente") not in ("vigente", "en_cobranza") or d.fraccionamiento_id is not None]
-    if malas or len(originales) != len(rel):
-        raise _NoSeActiva("Cambiaron deudas de la propuesta desde que se creó (%s): hay que revisarlas a mano."
-                          % ", ".join("%s %s" % (d.concept or d.id, d.status) for d in malas[:4]) or "faltan deudas")
-    suma = round(sum(float(d.balance or 0) for d in originales), 2)
-    if abs(suma - float(fracc.deuda_total_original or 0)) > 0.01:
-        raise _NoSeActiva("La deuda incluida cambió: era S/ %.2f y ahora es S/ %.2f. Hay que revisarla a mano."
-                          % (float(fracc.deuda_total_original or 0), suma))
+    # Tanda 37: propuesta de REFINANCIAMIENTO → puente / saldo por pérdida, cierre del plan anterior y recálculo.
+    viene_de = db.execute(text("SELECT refinanciado_por_id FROM fraccionamientos WHERE id = :f"), {"f": fracc.id}).scalar()
+    refi = None
+    if viene_de:
+        from app.services.fraccionamiento_refinanciar_service import preparar_activacion
+        refi = preparar_activacion(db, fracc, viene_de, rel)
+        originales = refi["originales"]
+        nota_audit = refi["nota"]
+    else:
+        if not rel:
+            raise _NoSeActiva("La propuesta no tiene deudas originales registradas.")
+        nota_audit = rel[0].descripcion or ""
+        originales = db.query(Debt).filter(Debt.id.in_([r.debt_id for r in rel])).with_for_update().all()
+        malas = [d for d in originales if (d.status or "") not in ("pending", "partial")
+                 or (d.estado_gestion or "vigente") not in ("vigente", "en_cobranza") or d.fraccionamiento_id is not None]
+        if malas or len(originales) != len(rel):
+            raise _NoSeActiva("Cambiaron deudas de la propuesta desde que se creó (%s): hay que revisarlas a mano."
+                              % ", ".join("%s %s" % (d.concept or d.id, d.status) for d in malas[:4]) or "faltan deudas")
+        suma = round(sum(float(d.balance or 0) for d in originales), 2)
+        if abs(suma - float(fracc.deuda_total_original or 0)) > 0.01:
+            raise _NoSeActiva("La deuda incluida cambió: era S/ %.2f y ahora es S/ %.2f. Hay que revisarla a mano."
+                              % (float(fracc.deuda_total_original or 0), suma))
 
     hoy = hoy_lima()
     numero = _generar_numero_solicitud(db, fracc.organization_id, (fracc.fecha_solicitud or hoy).year)
@@ -293,8 +314,12 @@ def _activar_core(db: Session, fracc, *, usuario_id=None, origen: str = "barrido
             cambios={"estado": {"antes": "propuesta", "despues": "activo"}, "numero": {"antes": "—", "despues": numero},
                      "deudas_fraccionadas": {"antes": 0, "despues": len(originales)},
                      "habil_hasta": {"antes": "—", "despues": hab.isoformat() if hab else "sin cambio"}})
+    if refi is not None:
+        from app.services.fraccionamiento_refinanciar_service import cerrar_activacion
+        cerrar_activacion(db, fracc, refi, numero, usuario_id=usuario_id, origen=origen)
     db.flush()
-    return {"numero": numero, "info_cuota": info_cuota, "habil_hasta": hab.isoformat() if hab else None}
+    return {"numero": numero, "info_cuota": info_cuota, "habil_hasta": hab.isoformat() if hab else None,
+            "refinanciamiento": bool(refi), "recalculo": refi["recalculo"] if refi else None}
 
 
 def _registrar_fallo(fracc_id: int, colegiado_id: int, usuario_id, motivo: str, abrir_sesion=None):
@@ -342,6 +367,8 @@ def activar(db: Session, fracc_id: int, usuario_id=None, origen: str = "barrido"
         db.rollback()
         if "aún no está pagada" in str(e):
             return {"ok": False, "estado": "sin_inicial", "mensaje": str(e)}
+        if str(e).startswith("Falta la aprobación"):     # tanda 37: espera la firma; no es un fallo
+            return {"ok": False, "estado": "sin_aprobacion", "mensaje": str(e)}
         _registrar_fallo(fracc_id, col_id, usuario_id, str(e), abrir_sesion=abrir_sesion)
         return {"ok": False, "estado": "fallido", "mensaje": str(e)}
     except Exception as e:
@@ -354,7 +381,11 @@ def activar(db: Session, fracc_id: int, usuario_id=None, origen: str = "barrido"
         return {"ok": False, "estado": "fallido", "mensaje": "No se pudo activar el plan: %s" % str(e).splitlines()[0][:300]}
     out = {"ok": True, "estado": "activado", "numero": r["numero"], "habil_hasta": r["habil_hasta"],
            "mensaje": "Plan %s activado: la cuota inicial está pagada." % r["numero"]}
-    if aplicar_007:
+    if r.get("refinanciamiento"):
+        out["mensaje"] = "Refinanciamiento activado: plan %s. El plan anterior quedó cerrado%s." % (
+            r["numero"], " y las cuotas se recalcularon porque el saldo bajó" if r.get("recalculo") else "")
+        out["recalculo"] = r.get("recalculo")
+    if aplicar_007 and not r.get("refinanciamiento"):   # tanda 37: como antes, el refinanciamiento no aplica el 007
         from app.services.condona_007_tras_inicial import aplicar_plan
         autor = usuario_id or db.execute(text("SELECT created_by FROM fraccionamientos WHERE id = :f"), {"f": fracc_id}).scalar()
         out["acuerdo_007"] = aplicar_plan(db, fracc_id, autor, origen="activacion", abrir_sesion=abrir_sesion)

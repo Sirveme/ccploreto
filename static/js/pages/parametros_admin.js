@@ -26,8 +26,17 @@
 
   function fmtValor(p) {
     if (p.tipo === "booleano") return p.valor ? "Sí" : "No";
+    if (p.valor == null && VACIABLES[p.clave]) return TXT_VACIO;
     return p.valor;
   }
+
+  // Tanda 37 — Refinanciamiento: textos de las opciones y claves que admiten «vacío».
+  var TXT_VACIO = "vacío (usa el de Fraccionamiento)";
+  var VACIABLES = { inicial_pct: 1, inicial_monto_min: 1 };
+  var NIVELES = [["ninguna", "Ninguna (sin aprobación)"], ["previa", "Previa (siempre, antes de cobrar la inicial)"],
+                 ["por_umbral", "Por umbral (solo si el total supera el umbral)"]];
+  var TIPOS_PLAN = [["activo_al_dia", "Plan vigente al día"], ["activo_con_atrasos", "Plan vigente con cuotas atrasadas"],
+                    ["perdido", "Plan declarado perdido"]];
 
   // ── Carga inicial: secciones → selector ──
   // Lista determinística: Fraccionamiento · Refinanciamiento (parámetros versionados)
@@ -153,6 +162,27 @@
             '<input type="checkbox" class="px-rol" value="' + r + '"' + (marcados.indexOf(r) >= 0 ? " checked" : "") +
             ' onchange="pxOnRoles()"> ' + r + '</label>';
         }).join("");
+    } else if (seccionActual === "refinanciamiento" && p.clave === "nivel_aprobacion") {
+      var nv = String(p.valor || "ninguna");
+      input = '<select class="px-in" id="' + id + '" data-orig="' + esc(nv) + '" onchange="pxOnChange(\'' + p.clave + '\')">' +
+        NIVELES.map(function (o) {
+          return '<option value="' + o[0] + '"' + (o[0] === nv ? " selected" : "") + '>' + esc(o[1]) + '</option>';
+        }).join("") + '</select>';
+    } else if (seccionActual === "refinanciamiento" && p.clave === "que_se_puede") {
+      // Casillas: el valor se guarda como texto "a,b,c".
+      var tipos = String(p.valor || "").split(",").map(function (x) { return x.trim(); });
+      input = '<input type="hidden" id="' + id + '" value="' + esc(p.valor) + '" data-orig="' + esc(p.valor) + '">' +
+        TIPOS_PLAN.map(function (o) {
+          return '<label style="display:block;font-size:13px;cursor:pointer;margin:2px 0">' +
+            '<input type="checkbox" class="px-tipo" value="' + o[0] + '"' + (tipos.indexOf(o[0]) >= 0 ? " checked" : "") +
+            ' onchange="pxOnTipos()"> ' + esc(o[1]) + '</label>';
+        }).join("");
+    } else if (seccionActual === "refinanciamiento" && VACIABLES[p.clave]) {
+      // Vacío = usa el de Fraccionamiento: el campo queda en blanco y se puede borrar.
+      var v = (p.valor == null) ? "" : String(p.valor);
+      input = '<input class="px-in" id="' + id + '" type="number" min="0" step="1" value="' + esc(v) + '" data-orig="' + esc(v) +
+        '" placeholder="' + esc(TXT_VACIO) + '" style="width:260px;max-width:100%" oninput="pxOnChange(\'' + p.clave + '\')">' +
+        ' <button type="button" class="px-btn px-btn-hist" title="Dejar vacío: usa el de Fraccionamiento" onclick="pxVaciar(\'' + p.clave + '\')">Vaciar</button>';
     } else if (p.tipo === "texto") {
       // Parámetros de texto (p. ej. el sustento de la condonación).
       input = '<input class="px-in" style="width:320px;max-width:100%" id="' + id + '" type="text" maxlength="100" value="' + esc(p.valor) +
@@ -166,8 +196,9 @@
       input = '<input class="px-in" id="' + id + '" type="number" step="any" value="' + esc(p.valor) +
         '" data-orig="' + esc(p.valor) + '" oninput="pxOnChange(\'' + p.clave + '\')">';
     }
+    var desc = (seccionActual === "refinanciamiento" && p.descripcion) ? '<div class="px-desc">' + esc(p.descripcion) + '</div>' : "";
     return '<tr data-clave="' + esc(p.clave) + '" data-tipo="' + p.tipo + '" data-etq="' + esc(p.etiqueta) + '">' +
-      '<td>' + esc(p.etiqueta) + '</td>' +
+      '<td>' + esc(p.etiqueta) + desc + '</td>' +
       '<td>' + input + '</td>' +
       '<td class="px-unit">' + esc(p.unidad || "") + '</td>' +
       '<td><button class="px-btn px-btn-save" id="save_' + esc(p.clave) + '" disabled ' +
@@ -204,6 +235,23 @@
     window.pxOnChange("roles_firmantes");
   };
 
+  // Tanda 37: tipos de plan que se pueden refinanciar (casillas → texto "a,b,c").
+  window.pxOnTipos = function () {
+    var el = document.getElementById("in_que_se_puede");
+    if (!el) return;
+    el.value = Array.prototype.filter.call(document.querySelectorAll(".px-tipo"), function (c) { return c.checked; })
+      .map(function (c) { return c.value; }).join(",");
+    window.pxOnChange("que_se_puede");
+  };
+
+  // Tanda 37: dejar vacía la inicial propia (vuelve a usar la de Fraccionamiento).
+  window.pxVaciar = function (clave) {
+    var el = document.getElementById("in_" + clave);
+    if (!el) return;
+    el.value = "";
+    window.pxOnChange(clave);
+  };
+
   // ── Guardar → abrir modal motivo (con aviso perdida_automatica) ──
   window.pxGuardar = function (clave) {
     var tr = document.querySelector('tr[data-clave="' + clave + '"]');
@@ -212,15 +260,16 @@
     var el = document.getElementById("in_" + clave);
     var esBool = tipo === "booleano";
     var esTexto = tipo === "texto";
-    var valor = esBool ? (el.value === "true") : esTexto ? String(el.value).trim() : parseFloat(el.value);
+    var vacio = (seccionActual === "refinanciamiento" && VACIABLES[clave] && String(el.value).trim() === "");
+    var valor = vacio ? null : esBool ? (el.value === "true") : esTexto ? String(el.value).trim() : parseFloat(el.value);
 
-    if (esTexto && !valor) { toast(clave === "roles_firmantes" ? "Marca al menos una opción" : "El texto no puede quedar vacío", false); return; }
-    if (!esBool && !esTexto && isNaN(valor)) { toast("Valor no numérico", false); return; }
+    if (esTexto && !valor) { toast((clave === "roles_firmantes" || clave === "que_se_puede") ? "Marca al menos una opción" : "El texto no puede quedar vacío", false); return; }
+    if (!vacio && !esBool && !esTexto && isNaN(valor)) { toast("Valor no numérico", false); return; }
 
     pendiente = { seccion: seccionActual, clave: clave, valor: valor, etiqueta: etq, esBool: esBool };
 
     document.getElementById("motivoResumen").innerHTML =
-      "<b>" + esc(etq) + "</b>: nuevo valor <b>" + esc(esBool ? (valor ? "Sí" : "No") : valor) + "</b>";
+      "<b>" + esc(etq) + "</b>: nuevo valor <b>" + esc(vacio ? TXT_VACIO : esBool ? (valor ? "Sí" : "No") : valor) + "</b>";
 
     var warn = document.getElementById("motivoWarn");
     if (seccionActual === "fraccionamiento" && clave === "perdida_automatica" && valor === true) {
@@ -278,7 +327,7 @@
       .then(function (d) {
         var rows = (d.versiones || []).map(function (v) {
           var vig = esc(v.vigencia_desde || "?") + " → " + (v.vigencia_hasta ? esc(v.vigencia_hasta) : "<b>vigente</b>");
-          return "<tr><td>" + vig + "</td><td>" + esc(v.valor) + "</td><td>" + esc(v.origen) +
+          return "<tr><td>" + vig + "</td><td>" + esc(v.valor == null && VACIABLES[clave] ? TXT_VACIO : v.valor) + "</td><td>" + esc(v.origen) +
             "</td><td>" + esc(v.cambio == null ? "—" : v.cambio) + "</td><td>" + esc(v.motivo || "") + "</td></tr>";
         }).join("");
         document.getElementById("tbodyHistorial").innerHTML = rows ||

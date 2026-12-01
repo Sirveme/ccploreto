@@ -51,13 +51,14 @@ def _texto_cuotas(cuotas, fracc):
     return f"{len(mens)} cuotas (ver detalle)"
 
 
-def generar_cronograma_pdf(fracc, colegiado, cuotas: List) -> bytes:
+def generar_cronograma_pdf(fracc, colegiado, cuotas: List, cadena_texto: str = None) -> bytes:
     """
     Retorna bytes del PDF del cronograma del fraccionamiento.
 
     :param fracc: instancia Fraccionamiento
     :param colegiado: instancia Colegiado
     :param cuotas: lista de FraccionamientoCuota ordenadas por numero_cuota asc
+    :param cadena_texto: tanda 37 — «2.º refinanciamiento — viene de …» si el plan nace de un refinanciamiento
     """
     # Tanda 34: mientras la inicial no esté pagada, el plan es una PROPUESTA sin número.
     es_propuesta = (getattr(fracc, "estado", "") or "") == "propuesta"
@@ -121,6 +122,9 @@ def generar_cronograma_pdf(fracc, colegiado, cuotas: List) -> bytes:
         story.append(Paragraph("El plan entra en vigor y recibe su número al pagarse la cuota inicial. Mientras tanto no "
                                "modifica las deudas ni la habilidad. Si la inicial no se paga hoy, la propuesta se descarta.",
                                estilo_body))
+
+    if cadena_texto:   # tanda 37: cadena de refinanciamientos
+        story.append(Paragraph("<b>%s</b>" % cadena_texto.replace("&", "&amp;").replace("<", "&lt;").replace("←", "&lt;-"), estilo_sub))
 
     # ── Datos del colegiado y plan ──
     datos_tabla = [

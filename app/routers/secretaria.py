@@ -455,7 +455,7 @@ async def t34_activar_propuesta(fracc_id: int, member: Member = Depends(exigir_r
                                 db: Session = Depends(get_db)):
     from app.services.fraccionamiento_propuesta import activar
     r = activar(db, fracc_id, member.user_id, origen="botón")
-    if not r.get("ok") and r.get("estado") in ("sin_inicial", "fallido", "ocupado_o_inexistente"):
+    if not r.get("ok") and r.get("estado") in ("sin_inicial", "sin_aprobacion", "fallido", "ocupado_o_inexistente"):
         raise HTTPException(409, r.get("mensaje"))
     return r
 
@@ -1177,6 +1177,7 @@ async def listar_fraccionamientos_colegiado(
                                     else (None if cuotas else (p.proxima_cuota_fecha.isoformat() if p.proxima_cuota_fecha else None))),
             "base_legal_referencia": p.base_legal_referencia,
             "cuotas": cuotas_list,
+            "refinanciamiento": _t37_info_plan(db, p),     # tanda 37: «2.º refinanciamiento — viene de …»
         })
 
     return {
@@ -1547,7 +1548,8 @@ async def cronograma_pdf(
     from app.services.fraccionamiento_propuesta import cuotas_cronograma
     cuotas = cuotas_cronograma(db, fracc)
 
-    pdf_bytes = generar_cronograma_pdf(fracc, colegiado, cuotas)
+    _t37 = _t37_info_plan(db, fracc)
+    pdf_bytes = generar_cronograma_pdf(fracc, colegiado, cuotas, cadena_texto=(_t37 or {}).get("cadena_texto"))
     filename = f"cronograma_{fracc.numero_solicitud or ('propuesta_%d' % fracc.id)}.pdf"
     return Response(
         content=pdf_bytes,
@@ -1833,10 +1835,23 @@ async def refinanciar_preview(
     el plan (`_planificar_refinanciamiento`, sin escrituras) con total/mensual/adv 20%."""
     from app.services.fraccionamiento_refinanciar_service import (
         _planificar_refinanciamiento, _es_sano, RefinanciarError,
+        configuracion as _t37_cfg, verificar_elegible as _t37_eleg, saldo_base as _t37_saldo,
+        reglas_refinanciamiento as _t37_reglas, tipo_plan as _t37_tipo, TIPO_TXT as _T37_TIPO_TXT,
+        requiere_aprobacion as _t37_req, cadena as _t37_cadena, texto_cadena as _t37_texto_cadena,
+        ordinal as _t37_ordinal,
     )
+    from app.services.fraccionamiento_reglas import inicial_minima as _t37_ini_min
     old = db.query(Fraccionamiento).filter(Fraccionamiento.id == fracc_id).first()
     if not old:
         raise HTTPException(404, "Fraccionamiento no encontrado")
+    # Tanda 37: ¿se puede refinanciar según Parámetros (tipo de plan, máximo por deuda, otro plan)?
+    _cfg = _t37_cfg(db, old.organization_id)
+    bloqueo = None
+    try:
+        _t37_eleg(db, old, _cfg)
+    except RefinanciarError as e:
+        bloqueo = e.detail
+    _tipo = _t37_tipo(old)
 
     disponibles = [
         {"id": d.id, "concept": d.concept, "periodo": d.periodo,
@@ -1846,17 +1861,19 @@ async def refinanciar_preview(
 
     # Tanda 12: al abrir, sin escribir nada, se ve el total a refinanciar y su detalle
     # (cuotas impagas del plan) y el plan nuevo con valores sugeridos.
-    from app.utils.cuotas_enteras import inicial_sugerida as _ini_sug
     from app.services.fraccionamiento_service import _resolver_parametros_fracc
     _dmin, _cmin, _cmax, _pct = _resolver_parametros_fracc(db, old.organization_id)
+    _R = _t37_reglas(db, old.organization_id)
     _hoy = datetime.now(PERU_TZ).date()
     impagas = [{"numero": c.numero_cuota, "vence": c.fecha_vencimiento.isoformat() if c.fecha_vencimiento else None,
                 "monto": float(c.monto or 0), "vencida": bool(c.fecha_vencimiento and c.fecha_vencimiento < _hoy)}
                for c in db.query(FraccionamientoCuota).filter(FraccionamientoCuota.fraccionamiento_id == fracc_id,
                                                               FraccionamientoCuota.pagada.isnot(True))
                                                       .order_by(FraccionamientoCuota.numero_cuota).all()]
-    _saldo = round(float(old.saldo_pendiente or 0), 2)
-    ini_sugerida = _ini_sug(_saldo, _pct)
+    if old.estado != "activo":
+        impagas = []          # tanda 37: un plan perdido ya no tiene cuotas que cobrar (se refinancia su saldo por pérdida)
+    _saldo = _t37_saldo(db, old)
+    ini_sugerida = _t37_ini_min(_saldo, _R)     # fórmula congelada; % y piso propios del refinanciamiento si los hay
     cuotas_sugeridas = 2
     for n in range(min(12, int(_cmax)), 1, -1):          # el mayor N (≤ 12) cuya cuota alcanza el mínimo
         if (_saldo - ini_sugerida) / n >= _cmin:
@@ -1866,7 +1883,7 @@ async def refinanciar_preview(
         inicial, cuotas = ini_sugerida, cuotas_sugeridas
 
     plan, plan_error = None, None
-    if inicial is not None and cuotas is not None:
+    if inicial is not None and cuotas is not None and not bloqueo:
         ids = [int(x) for x in adicionales.split(",") if x.strip().lstrip("-").isdigit()]
         try:
             plan = _planificar_refinanciamiento(db, fracc_id, ids, float(inicial), int(cuotas))
@@ -1878,7 +1895,17 @@ async def refinanciar_preview(
         "numero_solicitud": old.numero_solicitud,
         "estado": old.estado,
         "sano": _es_sano(old),
-        "old_saldo": round(float(old.saldo_pendiente or 0), 2),
+        "old_saldo": _saldo,
+        # Tanda 37
+        "bloqueo": bloqueo,
+        "tipo_plan": _tipo,
+        "tipo_texto": _T37_TIPO_TXT.get(_tipo) if _tipo else None,
+        "orden_texto": "%s refinanciamiento" % _t37_ordinal(len(_t37_cadena(db, old.id)) + 1),
+        "cadena_texto": _t37_texto_cadena([{"numero": old.numero_solicitud or "plan #%s" % old.id}] + _t37_cadena(db, old.id)),
+        "nivel_aprobacion": _cfg["nivel_aprobacion"],
+        "requiere_aprobacion": _t37_req(_cfg, _saldo),
+        "inicial_pct_texto": "{:g} %".format(round(_R["inicial_pct"] * 100, 4)) + (
+            (" o S/ %s" % ("{:,.0f}".format(_R["inicial_monto_min"]))) if _R["inicial_monto_min"] > 0 else ""),
         "cuotas_impagas": impagas,
         "cuotas_vencidas": sum(1 for x in impagas if x["vencida"]),
         "inicial_sugerida": ini_sugerida,
@@ -1925,6 +1952,32 @@ async def refinanciar(
             metodo_pago_inicial=datos.metodo_pago_inicial,
             operacion_inicial=datos.operacion_inicial,
         )
+    except RefinanciarError as e:
+        raise HTTPException(e.status_code, e.detail)
+
+
+def _t37_info_plan(db, fracc):
+    """Tanda 37: cadena de refinanciamientos del plan (y aprobación si es propuesta). Nunca lanza."""
+    try:
+        from app.services.fraccionamiento_refinanciar_service import info_plan
+        return info_plan(db, fracc)
+    except Exception as e:
+        logger.error("[t37] no se pudo leer la cadena del plan %s: %s", getattr(fracc, "id", "?"), e)
+        return None
+
+
+@router.post("/fraccionamientos/{fracc_id}/aprobar-refinanciamiento")
+async def t37_aprobar_refinanciamiento(
+    fracc_id: int,
+    db: Session = Depends(get_db),
+    current_member: Member = Depends(require_secretaria),
+):
+    """Tanda 37: aprobación de una propuesta de refinanciamiento (Parámetros «previa» o «por umbral»).
+    Solo administrador o tesorero (nunca sote), distinto de quien la creó."""
+    from app.services.fraccionamiento_refinanciar_service import aprobar, RefinanciarError
+    user_id = current_member.user_id if current_member.user_id else current_member.id
+    try:
+        return aprobar(db, fracc_id, user_id=user_id, rol=current_member.role)
     except RefinanciarError as e:
         raise HTTPException(e.status_code, e.detail)
 

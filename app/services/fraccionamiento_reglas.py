@@ -39,8 +39,11 @@ def _lista(v):
     return [x.strip() for x in str(v).split(",") if x.strip()]
 
 
-def reglas(db, organization_id: int = 1) -> dict:
-    """Todas las reglas vigentes. Nunca lanza: ante cualquier fallo, valores por defecto."""
+def reglas(db, organization_id: int = 1, para_refinanciar: bool = False) -> dict:
+    """Todas las reglas vigentes. Nunca lanza: ante cualquier fallo, valores por defecto.
+    Tanda 37: con para_refinanciar=True, el % y el piso en soles de la inicial salen de la sección
+    «refinanciamiento» cuando el Administrador los fijó (vacío = los de Fraccionamiento). Solo cambian los
+    VALORES que entran a la fórmula congelada; la fórmula es la misma."""
     from app.services.fraccionamiento_service import _resolver_parametros_fracc
     from app.services import parametros_service as PS
     deuda_min, cuota_min, max_cuotas, inicial_frac = _resolver_parametros_fracc(db, organization_id)
@@ -61,6 +64,15 @@ def reglas(db, organization_id: int = 1) -> dict:
                 nombres[c.id] = c.nombre
         except Exception:
             pass
+    if para_refinanciar:
+        try:
+            _ref = PS.get_seccion(db, "refinanciamiento", org_id=organization_id) or {}
+        except Exception:
+            _ref = {}
+        if _ref.get("inicial_pct") is not None:
+            inicial_frac = float(_ref["inicial_pct"]) / 100.0
+        if _ref.get("inicial_monto_min") is not None:
+            R["cuota_inicial_monto_min"] = float(_ref["inicial_monto_min"])
     modo = str(R["ordinarias_futuras"] or "incluir").strip().lower()
     return {
         "deuda_min": float(deuda_min), "cuota_min": float(cuota_min), "max_cuotas": int(max_cuotas),

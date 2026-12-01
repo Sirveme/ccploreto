@@ -25,9 +25,39 @@ ORG_ID_LECTURA = 1
 
 # Secciones que existen en la base pero que NINGÚN código lee: se ocultan del panel
 # para que nadie edite un valor creyendo que cambia algo. Sus filas no se borran.
-SECCIONES_OCULTAS = {
-    "refinanciamiento": "El refinanciamiento usa los parámetros de Fraccionamiento.",
-}
+# Tanda 37: «refinanciamiento» vuelve a verse, pero SOLO con sus claves nuevas (las filas viejas, copia de
+# Fraccionamiento, siguen ocultas e ignoradas).
+SECCIONES_OCULTAS = {}
+NOTA_REFINANCIAMIENTO = ("El refinanciamiento usa los parámetros de Fraccionamiento, salvo estos. "
+                         "La inicial propia vacía = usa la de Fraccionamiento.")
+
+
+def _t37_validar_refinanciamiento(clave, valor):
+    """Tanda 37: valida y normaliza un parámetro de la sección «refinanciamiento». Lanza HTTPException."""
+    from app.services.fraccionamiento_refinanciar_service import CLAVES, NIVELES, TIPOS_PLAN
+    if clave not in CLAVES:
+        raise HTTPException(400, NOTA_REFINANCIAMIENTO + " Edita los demás valores en la sección Fraccionamiento.")
+    if clave == "nivel_aprobacion":
+        v = str(valor or "").strip().lower()
+        if v not in NIVELES:
+            raise HTTPException(400, "Elija: ninguna, previa o por umbral.")
+        return v
+    if clave == "que_se_puede":
+        lst = [x.strip() for x in str(valor or "").split(",") if x.strip()]
+        if not lst or any(x not in TIPOS_PLAN for x in lst):
+            raise HTTPException(400, "Marque al menos un tipo de plan.")
+        return ",".join(t for t in TIPOS_PLAN if t in lst)
+    if clave in ("inicial_pct", "inicial_monto_min") and (valor is None or str(valor).strip() == ""):
+        return None            # vacío = usa el de Fraccionamiento
+    try:
+        f = float(valor)
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Escriba un número entero (sin decimales).")
+    if f != int(f) or f < 0:
+        raise HTTPException(400, "Escriba un número entero de 0 o más.")
+    if clave == "inicial_pct" and f > 100:
+        raise HTTPException(400, "El porcentaje va de 0 a 100.")
+    return int(f)
 
 
 def require_admin(current_member: Member = Depends(get_current_member)) -> Member:
@@ -79,6 +109,11 @@ def leer_seccion(
                 "oculta": True, "nota": SECCIONES_OCULTAS[seccion]}
     detalle = PS.get_seccion_detalle(db, seccion, org_id=ORG_ID_LECTURA)
     nota = None
+    if seccion == "refinanciamiento":
+        from app.services.fraccionamiento_refinanciar_service import CLAVES as _t37_claves
+        detalle = [p for p in detalle if p.get("clave") in _t37_claves]
+        nota = NOTA_REFINANCIAMIENTO if detalle else (
+            "El refinanciamiento usa los parámetros de Fraccionamiento (aún no se cargaron sus parámetros propios).")
     if seccion == "fraccionamiento":
         # Los umbrales de PÉRDIDA se gestionan en el preset de Condiciones (fuente única).
         # Se ocultan aquí para no mostrar valores editables-pero-ignorados por el lector.
@@ -123,6 +158,9 @@ def guardar_parametro(
         raise HTTPException(400, "Faltan 'seccion' o 'clave'")
     if seccion in SECCIONES_OCULTAS:
         raise HTTPException(400, SECCIONES_OCULTAS[seccion] + " Edita esos valores en la sección Fraccionamiento.")
+
+    if seccion == "refinanciamiento":
+        valor = _t37_validar_refinanciamiento(clave, valor)
 
     # Tanda 26 (Duilio, 29-nov): LIBERTAD TOTAL del Administrador. El código no impone pisos: solo exige
     # número ENTERO POSITIVO (desde 1). La inicial mínima en soles admite además 0 = sin piso en soles.
