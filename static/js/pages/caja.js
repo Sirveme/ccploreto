@@ -2409,7 +2409,7 @@ function notificarDesdeCaja() {
 
 function cerrarSesionUsuario() {
     document.getElementById('headerMenu').classList.remove('active');
-    window.location.href = '/logout';
+    window.location.href = '/auth/logout';   // tanda 42: la ruta real es GET /auth/logout (/logout no existe)
 }
 
 
