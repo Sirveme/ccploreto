@@ -82,6 +82,65 @@
   <div id="lista"><div class="vacio">Cargando…</div></div>
 </main>
 <div id="toast" role="status" aria-live="polite"></div>
+<script>
+/* Tanda 36 — en cada acta: la regla de aplicación y la columna «Por qué» de cada línea (las guarda el sistema).
+   Solo AÑADE a lo que dibuja conciliacion_actas.js (ese archivo no se modifica): lee la misma respuesta de /actas. */
+(function () {
+  "use strict";
+  var porId = {};
+  var _f = window.fetch.bind(window);
+  window.fetch = function (url, opts) {
+    var p = _f(url, opts);
+    try {
+      if (String(url).indexOf("/api/conciliacion-deuda/actas?") === 0) {
+        p.then(function (r) { return r.clone().json(); })
+          .then(function (j) { (j.actas || []).forEach(function (a) { porId[String(a.id)] = a; }); pintar(); })
+          .catch(function () { /* la pantalla sigue igual */ });
+      }
+    } catch (e) { /* nunca rompe la carga */ }
+    return p;
+  };
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function pintar() {
+    Array.prototype.forEach.call(document.querySelectorAll("#lista article.acta"), function (art) {
+      if (art.getAttribute("data-t36")) return;
+      var a = porId[art.getAttribute("data-id")];
+      if (!a) return;
+      art.setAttribute("data-t36", "1");
+      var det = a.detalle || [];
+      var tabla = art.querySelector("details table");
+      if (tabla && det.some(function (d) { return d && d.por_que; })) {
+        var th = document.createElement("th"); th.textContent = "Por qué";
+        var ths = tabla.querySelectorAll("thead th");
+        if (ths.length > 2) ths[2].parentNode.insertBefore(th, ths[2]);
+        Array.prototype.forEach.call(tabla.querySelectorAll("tbody tr"), function (tr, i) {
+          var tds = tr.querySelectorAll("td");
+          if (tds.length < 3 || !det[i]) return;
+          var td = document.createElement("td");
+          td.style.cssText = "color:#a5b4fc;font-size:11.5px";
+          td.textContent = det[i].por_que || "";
+          tr.insertBefore(td, tds[2]);
+        });
+      }
+      if (a.regla) {
+        var cont = art.querySelector("details .tabla");
+        if (cont) {
+          var n = document.createElement("div");
+          n.className = "nota"; n.style.color = "#a5b4fc";
+          n.innerHTML = esc(a.regla);
+          cont.parentNode.insertBefore(n, cont);
+        }
+      }
+    });
+  }
+  var lista = document.getElementById("lista");
+  if (lista && window.MutationObserver) new MutationObserver(pintar).observe(lista, { childList: true });
+})();
+</script>
 <script src="/static/js/pages/conciliacion_actas.js?v={{ asset_v('js/pages/conciliacion_actas.js') }}"></script>
 </body>
 </html>

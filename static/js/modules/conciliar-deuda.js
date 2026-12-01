@@ -1,6 +1,9 @@
 /* Conciliar deuda — botón y modal de la ficha del colegiado (Secretaría).
    Solo aparece para los ROLES FIRMANTES (lo decide el servidor en /config).
    Flujo: monto fijado + motivo → vista previa → crear acta (cuenta como 1ª firma).
+   Tanda 36: base = deuda EXIGIBLE (la de la franja; «por vencer» aparte y nunca se toca); regla visible (de la más
+   antigua a la más reciente; periodo de solo año = diciembre); «Elegir líneas» plegado; lo que se firma es la lista de
+   líneas de la vista previa (el monto solo ayuda a calcular).
    Vanilla JS, sin alert/confirm/prompt nativos. Tema oscuro, sin blanco puro. */
 (function () {
   "use strict";
@@ -10,6 +13,7 @@
   var col = null;          // colegiado de la ficha
   var previa = null;       // última vista previa válida
   var plan = null;         // tanda 31: plan activo del colegiado (resumen + si se puede declarar la pérdida)
+  var base = null;         // tanda 36: /deuda (exigible, por vencer, líneas en el orden de la regla)
 
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
@@ -62,7 +66,19 @@
       ".cdx-chk{display:flex;gap:8px;align-items:flex-start;font-weight:600;color:#e8e8ed;cursor:pointer}" +
       ".cdx-chk input{margin-top:3px;width:16px;height:16px;accent-color:#f59e0b}" +
       ".cdx-chk.off{color:#6b6d77;cursor:not-allowed}" +
-      ".cdx-nota{color:#8b8d97;font-size:11.5px;margin-top:4px}";
+      ".cdx-nota{color:#8b8d97;font-size:11.5px;margin-top:4px}" +
+      ".cdx-regla{font-size:11.5px;color:#a5b4fc;background:rgba(99,102,241,.08);border:1px solid rgba(99,102,241,.25);border-radius:8px;padding:7px 10px;margin-top:8px;line-height:1.5}" +
+      ".cdx-elegir{margin-top:10px;border:1px solid rgba(255,255,255,.08);border-radius:8px;background:#14161c}" +
+      ".cdx-elegir summary{cursor:pointer;padding:8px 12px;font-size:12.5px;color:#c7d2fe;font-weight:600}" +
+      ".cdx-elegir table{width:100%;border-collapse:collapse;font-size:12px}" +
+      ".cdx-elegir th{color:#8b8d97;text-align:left;font-weight:600;font-size:10.5px;text-transform:uppercase;padding:6px 8px;background:#0f1117}" +
+      ".cdx-elegir td{padding:5px 8px;border-top:1px solid rgba(255,255,255,.05)}" +
+      ".cdx-elegir input[type=number]{width:92px;background:#0f1117;color:#e8e8ed;border:1px solid rgba(255,255,255,.14);border-radius:6px;padding:4px 6px;font-size:12px;text-align:right}" +
+      ".cdx-elegir input[type=checkbox]{width:15px;height:15px;accent-color:#6366f1}" +
+      ".cdx-suma{padding:8px 12px;font-size:12px;color:#c9cbd3;border-top:1px solid rgba(255,255,255,.06)}" +
+      ".cdx-pv td{color:#6b6d77}" +
+      ".cdx-cond{padding:10px 12px;font-size:12.5px;line-height:1.6;border-top:1px solid rgba(255,255,255,.06)}" +
+      ".cdx-cond .av{color:#fcd34d}";
     document.head.appendChild(s);
   }
 
@@ -75,14 +91,17 @@
       '<h3 id="cdx-titulo">Conciliar deuda</h3>' +
       '<div class="cdx-sub" id="cdx-quien"></div>' +
       '<div class="cdx-fila">' +
-      '<div class="cdx-dato"><small>Deuda actual</small><b id="cdx-actual">—</b></div>' +
+      '<div class="cdx-dato"><small>Deuda exigible</small><b id="cdx-actual">—</b></div>' +
+      '<div class="cdx-dato"><small>Por vencer (no entra)</small><b id="cdx-porvencer" style="color:#fcd34d">—</b></div>' +
       '<div class="cdx-dato"><small>Condición</small><b id="cdx-cond">—</b></div>' +
       '<div class="cdx-dato"><small>Firmas requeridas</small><b id="cdx-firmas">—</b></div>' +
       '</div>' +
       '<div class="cdx-plan" id="cdx-plan"></div>' +
-      '<label class="cdx-lbl" for="cdx-monto">Deuda que debe quedar (S/)</label>' +
+      '<label class="cdx-lbl" for="cdx-monto">Deuda exigible que debe quedar (S/)</label>' +
       '<input class="cdx-in" id="cdx-monto" type="number" min="0" step="0.01" inputmode="decimal">' +
-      '<label class="cdx-lbl" for="cdx-motivo">Motivo (obligatorio: qué sustenta este monto)</label>' +
+      '<div class="cdx-regla" id="cdx-regla"></div>' +
+      '<details class="cdx-elegir" id="cdx-elegir"><summary>Elegir líneas</summary><div id="cdx-elegir-cuerpo"></div></details>' +
+      '<label class="cdx-lbl" for="cdx-motivo">Motivo del acta (una sola glosa; el detalle por línea lo guarda el sistema)</label>' +
       '<textarea class="cdx-in" id="cdx-motivo" rows="3" maxlength="1000" placeholder="Ej.: Ficha física y vouchers revisados con el colegiado el ..."></textarea>' +
       '<div class="cdx-prev" id="cdx-prev"></div>' +
       '<div class="cdx-aviso" id="cdx-aviso"></div>' +
@@ -95,7 +114,8 @@
     $("cdx-cerrar").onclick = cerrar;
     $("cdx-ver").onclick = verPrevia;
     $("cdx-crear").onclick = crear;
-    $("cdx-monto").oninput = invalidar;
+    $("cdx-monto").oninput = function () { invalidar(); sumaElegidas(); };
+    $("cdx-elegir").addEventListener("toggle", function () { invalidar(); sumaElegidas(); });
     d.addEventListener("click", function (e) { if (e.target === d) cerrar(); });
     document.addEventListener("keydown", function (e) { if (e.key === "Escape" && d.style.display === "flex") cerrar(); });
   }
@@ -139,10 +159,72 @@
       ((plan.advertencias || []).length ? "<div class='cdx-nota' style='color:#fcd34d'>" + esc(plan.advertencias.join(" · ")) + "</div>" : "");
     box.style.display = "block";
     var chk = $("cdx-chk-perdida");
-    chk.onchange = function () { invalidar(); $("cdx-ver").disabled = !chk.checked; if (chk.checked) $("cdx-monto").focus(); };
+    chk.onchange = function () {
+      invalidar(); $("cdx-ver").disabled = !chk.checked;
+      $("cdx-elegir").style.display = chk.checked ? "none" : "";   // con la pérdida, solo la regla automática
+      if (chk.checked) { $("cdx-elegir").open = false; $("cdx-monto").focus(); }
+    };
     $("cdx-ver").disabled = true;
   }
   function cerrar() { $("cdx-fondo").style.display = "none"; }
+
+  // ── Tanda 36: «Elegir líneas» ────────────────────────────────────────────
+  function porLineas() { var d = $("cdx-elegir"); return !!(d && d.open && !declara()); }
+  function pintarElegir() {
+    var cuerpo = $("cdx-elegir-cuerpo");
+    var ls = (base && base.lineas) || [];
+    if (!ls.length) { cuerpo.innerHTML = "<div class='cdx-suma'>No hay deudas exigibles con saldo.</div>"; return; }
+    cuerpo.innerHTML =
+      "<table><thead><tr><th></th><th>Deuda</th><th class='cdx-num'>Saldo</th><th class='cdx-num'>Queda S/</th></tr></thead><tbody>" +
+      ls.map(function (l) {
+        return "<tr><td><input type='checkbox' data-l='" + l.deuda_id + "' aria-label='Elegir " + esc(l.concepto) + "'></td>" +
+          "<td>" + esc(l.concepto) + (l.periodo ? " <span style='color:#8b8d97'>" + esc(l.periodo) + "</span>" : "") + "</td>" +
+          "<td class='cdx-num'>" + soles(l.saldo) + "</td>" +
+          "<td class='cdx-num'><input type='number' min='0' max='" + l.saldo + "' step='0.01' data-q='" + l.deuda_id + "' value='" + l.saldo + "' disabled aria-label='Queda'></td></tr>";
+      }).join("") + "</tbody></table>" +
+      ((base.por_vencer_detalle || []).length
+        ? "<div class='cdx-suma' style='color:#6b6d77'>Por vencer (no se pueden elegir): " +
+          base.por_vencer_detalle.map(function (p) { return esc(p.concepto) + " " + soles(p.saldo); }).join(" · ") + "</div>"
+        : "") +
+      "<div class='cdx-suma' id='cdx-suma'></div>";
+    Array.prototype.forEach.call(cuerpo.querySelectorAll("input[data-l]"), function (c) {
+      c.onchange = function () {
+        var q = cuerpo.querySelector("input[data-q='" + c.getAttribute("data-l") + "']");
+        q.disabled = !c.checked; q.value = c.checked ? 0 : q.max;
+        invalidar(); sumaElegidas();
+      };
+    });
+    Array.prototype.forEach.call(cuerpo.querySelectorAll("input[data-q]"), function (q) { q.oninput = function () { invalidar(); sumaElegidas(); }; });
+    sumaElegidas();
+  }
+  function elegidas() {
+    var out = [];
+    Array.prototype.forEach.call(document.querySelectorAll("#cdx-elegir-cuerpo input[data-l]"), function (c) {
+      if (!c.checked) return;
+      var q = document.querySelector("#cdx-elegir-cuerpo input[data-q='" + c.getAttribute("data-l") + "']");
+      out.push({ deuda_id: parseInt(c.getAttribute("data-l"), 10), queda: parseFloat(q.value || "0") || 0 });
+    });
+    return out;
+  }
+  // El monto escrito solo GUÍA: dice cuánto falta o sobra con las líneas elegidas; nunca decide.
+  function sumaElegidas() {
+    var el = $("cdx-suma");
+    if (!el || !base) return;
+    var rebaja = 0;
+    elegidas().forEach(function (e) {
+      var l = (base.lineas || []).filter(function (x) { return x.deuda_id === e.deuda_id; })[0];
+      if (l) rebaja += Math.max(0, l.saldo - e.queda);
+    });
+    var queda = Math.round((base.deuda_total - rebaja) * 100) / 100;
+    var txt = "Con estas líneas la deuda exigible queda en <b>" + soles(queda) + "</b> (baja " + soles(rebaja) + ").";
+    var objetivo = parseFloat($("cdx-monto").value);
+    if (!isNaN(objetivo)) {
+      var dif = Math.round((queda - objetivo) * 100) / 100;
+      txt += Math.abs(dif) < 0.005 ? " <span style='color:#6ee7b7'>Coincide con el monto escrito.</span>"
+        : " <span style='color:#fcd34d'>Para llegar a " + soles(objetivo) + (dif > 0 ? " faltan " : " sobran ") + soles(Math.abs(dif)) + " (el monto solo es una guía).</span>";
+    }
+    el.innerHTML = txt;
+  }
 
   function pedir(url, opciones) {
     return fetch(url, Object.assign({ credentials: "same-origin" }, opciones || {}))
@@ -158,15 +240,21 @@
     $("cdx-quien").textContent = (c.apellidos_nombres || "") + (c.codigo_matricula ? " · Mat. " + c.codigo_matricula : "");
     $("cdx-monto").value = ""; $("cdx-motivo").value = "";
     $("cdx-prev").style.display = "none"; $("cdx-crear").disabled = true; aviso("", "");
-    $("cdx-actual").textContent = "…"; $("cdx-cond").textContent = cond(c.condicion);
+    $("cdx-actual").textContent = "…"; $("cdx-porvencer").textContent = "…"; $("cdx-cond").textContent = cond(c.condicion);
+    base = null; $("cdx-regla").textContent = ""; $("cdx-elegir").open = false; $("cdx-elegir").style.display = "";
+    $("cdx-elegir-cuerpo").innerHTML = "";
     $("cdx-firmas").textContent = cfg ? cfg.firmas_requeridas : "—";
     $("cdx-ver").disabled = false;
     pintarPlan(null);
     $("cdx-fondo").style.display = "flex";
     pedir(API + "/deuda/" + c.id).then(function (res) {
       if (!res.ok) { aviso("err", res.j.detail || "No se pudo leer la deuda."); return; }
+      base = res.j;
       $("cdx-actual").textContent = soles(res.j.deuda_total);
+      $("cdx-porvencer").textContent = soles(res.j.por_vencer);
+      $("cdx-regla").textContent = res.j.regla || "";
       $("cdx-cond").textContent = cond(res.j.condicion);
+      pintarElegir();
       if (res.j.tiene_plan_activo) {
         pintarPlan(res.j.plan);
       } else { $("cdx-monto").focus(); }
@@ -174,38 +262,61 @@
   }
 
   function verPrevia() {
+    var lineasModo = porLineas();
     var monto = parseFloat($("cdx-monto").value);
-    if (isNaN(monto) || monto < 0) { aviso("err", "Escribe el monto en que debe quedar la deuda (0 o más)."); return; }
+    var cuerpo = { colegiado_id: col.id, declarar_perdida: declara() };
+    if (lineasModo) {
+      var el = elegidas();
+      if (!el.length) { aviso("err", "Marca al menos una línea en «Elegir líneas» (o ciérralo y escribe el monto)."); return; }
+      cuerpo.lineas = el;
+      if (!isNaN(monto)) cuerpo.monto_fijado = monto;      // solo guía
+    } else {
+      if (isNaN(monto) || monto < 0) { aviso("err", "Escribe la deuda exigible que debe quedar (0 o más), o usa «Elegir líneas»."); return; }
+      cuerpo.monto_fijado = monto;
+    }
     aviso("", "");
     if (plan && !declara()) { aviso("err", "Marca «Declarar perdido el plan» para conciliar con plan activo."); return; }
-    pedir(API + "/preview?colegiado_id=" + col.id + "&monto_fijado=" + encodeURIComponent(monto) +
-          (declara() ? "&declarar_perdida=true" : "")).then(function (res) {
-      if (!res.ok) { invalidar(); aviso("err", res.j.detail || "No se pudo calcular la vista previa."); return; }
-      previa = res.j;
-      var filas = (previa.deudas || []).map(function (d) {
-        var accion = d.accion === "anulada" ? "Se anula" : d.accion === "saldo_reducido" ? "Se reduce el saldo" : "Se crea";
-        return "<tr><td>" + esc(d.concepto || "") + (d.periodo ? ' <span style="color:#8b8d97">' + esc(d.periodo) + "</span>" : "") + "</td>" +
-          "<td>" + accion + "</td><td class='cdx-num'>" + soles(d.saldo_antes) + "</td><td class='cdx-num'>" + soles(d.saldo_despues) + "</td></tr>";
-      }).join("");
-      var cambio = previa.cambia_condicion
-        ? "<b style='color:#fcd34d'>" + esc(cond(previa.condicion_antes)) + " → " + esc(cond(previa.condicion_despues)) + "</b>"
-        : esc(cond(previa.condicion_despues)) + " (sin cambio)";
-      $("cdx-prev").innerHTML =
-        "<table><thead><tr><th>Deuda</th><th>Qué pasa</th><th class='cdx-num'>Saldo hoy</th><th class='cdx-num'>Queda</th></tr></thead><tbody>" +
-        (filas || "<tr><td colspan='4' style='color:#8b8d97'>Sin deudas que tocar.</td></tr>") + "</tbody></table>" +
-        (previa.declara_perdida
-          ? "<div class='cdx-res' style='border-bottom:1px solid rgba(255,255,255,.06)'>1) Pérdida del plan: deuda con plan <b>" + soles(previa.deuda_actual) +
-            "</b> → tras la pérdida <b>" + soles(previa.deuda_tras_perdida) + "</b><br>2) El acta fija la deuda sobre ese monto:</div>"
-          : "") +
-        "<div class='cdx-res'>Deuda total: <b>" + soles(previa.declara_perdida ? previa.deuda_tras_perdida : previa.deuda_actual) + "</b> → <b>" + soles(previa.deuda_despues) + "</b> (" +
-        (previa.sentido === "baja" ? "baja " : "sube ") + soles(Math.abs(previa.diferencia)) + ")<br>Condición: " + cambio +
-        "<br><span style='color:#8b8d97'>No se toca ningún pago ni comprobante. " +
-        (previa.firmas_requeridas > 1
-          ? "El ajuste se aplica cuando firmen " + previa.firmas_requeridas + " personas de roles distintos; tu firma es la primera."
-          : "Con una sola firma requerida, el ajuste se aplica al crear el acta.") + "</span></div>";
-      $("cdx-prev").style.display = "block";
-      $("cdx-crear").disabled = false;
-    });
+    pedir(API + "/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cuerpo) })
+      .then(function (res) {
+        if (!res.ok) { invalidar(); aviso("err", res.j.detail || "No se pudo calcular la vista previa."); return; }
+        previa = res.j;
+        previa._lineas = cuerpo.lineas || null;
+        var filas = (previa.deudas || []).map(function (d) {
+          var accion = d.accion === "anulada" ? "Se anula" : d.accion === "saldo_reducido" ? "Se reduce el saldo" : "Se crea";
+          return "<tr><td>" + esc(d.concepto || "") + (d.periodo ? ' <span style="color:#8b8d97">' + esc(d.periodo) + "</span>" : "") + "</td>" +
+            "<td>" + accion + "</td><td style='color:#a5b4fc;font-size:11.5px'>" + esc(d.por_que || "") + "</td>" +
+            "<td class='cdx-num'>" + soles(d.saldo_antes) + "</td><td class='cdx-num'>" + soles(d.saldo_despues) + "</td></tr>";
+        }).join("");
+        var pv = (previa.por_vencer_detalle || []).map(function (p) {
+          return "<tr class='cdx-pv'><td>" + esc(p.concepto) + (p.periodo ? " " + esc(p.periodo) : "") + "</td><td>No se toca</td>" +
+            "<td style='font-size:11.5px'>Por vencer: no entra en la conciliación</td><td class='cdx-num'>" + soles(p.saldo) + "</td><td class='cdx-num'>" + soles(p.saldo) + "</td></tr>";
+        }).join("");
+        var cambio = previa.cambia_condicion
+          ? "<b style='color:#fcd34d'>" + esc(cond(previa.condicion_antes)) + " → " + esc(cond(previa.condicion_despues)) + "</b>"
+          : esc(cond(previa.condicion_despues)) + " (sin cambio)";
+        var ex = previa.explicacion_condicion || {};
+        var bloqueCond = "<div class='cdx-cond'><b>Condición:</b> " + cambio +
+          ((ex.texto || []).length ? "<br>" + ex.texto.map(esc).join("<br>") : "") +
+          ((ex.avisos || []).length ? "<br>" + ex.avisos.map(function (a) { return "<span class='av'>⚠ " + esc(a) + "</span>"; }).join("<br>") : "") +
+          "</div>";
+        $("cdx-prev").innerHTML =
+          "<div class='cdx-regla' style='margin:0;border-radius:0;border-width:0 0 1px 0'>" + esc(previa.regla || "") + "</div>" +
+          "<table><thead><tr><th>Deuda</th><th>Qué pasa</th><th>Por qué</th><th class='cdx-num'>Saldo hoy</th><th class='cdx-num'>Queda</th></tr></thead><tbody>" +
+          (filas || "<tr><td colspan='5' style='color:#8b8d97'>Sin deudas que tocar.</td></tr>") + pv + "</tbody></table>" +
+          (previa.declara_perdida
+            ? "<div class='cdx-res' style='border-bottom:1px solid rgba(255,255,255,.06)'>1) Pérdida del plan: deuda exigible con plan <b>" + soles(previa.deuda_actual) +
+              "</b> → tras la pérdida <b>" + soles(previa.deuda_tras_perdida) + "</b><br>2) El acta fija la deuda sobre ese monto:</div>"
+            : "") +
+          "<div class='cdx-res'>Deuda exigible: <b>" + soles(previa.declara_perdida ? previa.deuda_tras_perdida : previa.deuda_actual) + "</b> → <b>" + soles(previa.deuda_despues) + "</b> (" +
+          (previa.sentido === "baja" ? "baja " : "sube ") + soles(Math.abs(previa.diferencia)) + ")" +
+          (Number(previa.por_vencer) > 0 ? " · <span style='color:#fcd34d'>Por vencer " + soles(previa.por_vencer) + " aparte, sin tocar</span>" : "") +
+          "<br><span style='color:#8b8d97'>Se firman exactamente estas líneas. No se toca ningún pago ni comprobante. " +
+          (previa.firmas_requeridas > 1
+            ? "El ajuste se aplica cuando firmen " + previa.firmas_requeridas + " personas de roles distintos; tu firma es la primera. Si alguna de estas líneas cambia antes, el acta no se ejecuta."
+            : "Con una sola firma requerida, el ajuste se aplica al crear el acta.") + "</span></div>" + bloqueCond;
+        $("cdx-prev").style.display = "block";
+        $("cdx-crear").disabled = false;
+      });
   }
 
   function crear() {
@@ -215,9 +326,10 @@
     var btn = $("cdx-crear"); btn.disabled = true;
     pedir(API + "/actas", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ colegiado_id: col.id, monto_fijado: previa.monto_fijado, motivo: motivo,
+      body: JSON.stringify({ colegiado_id: col.id, monto_fijado: previa._lineas ? null : previa.monto_fijado, motivo: motivo,
                              declarar_perdida: !!previa.declara_perdida,
-                             fraccionamiento_id: previa.declara_perdida && plan ? plan.fraccionamiento_id : null })
+                             fraccionamiento_id: previa.declara_perdida && plan ? plan.fraccionamiento_id : null,
+                             lineas: previa._lineas, huella: previa.huella })
     }).then(function (res) {
       if (!res.ok) { btn.disabled = false; aviso("err", res.j.detail || "No se pudo crear el acta."); return; }
       aviso(res.j.estado === "desactualizada" ? "warn" : "ok", res.j.mensaje || "Acta creada.");

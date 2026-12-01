@@ -9,7 +9,7 @@ Solo los ROLES FIRMANTES (parámetro conciliacion.roles_firmantes; nunca sote)
 pueden ver la vista previa, crear y firmar. Toda la lógica vive en
 app/services/conciliacion_deuda_service.py.
 """
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
@@ -47,13 +47,32 @@ def _http(e: svc.ErrorConciliacion):
     return HTTPException(e.codigo, e.mensaje)
 
 
+class LineaIn(BaseModel):
+    """Tanda 36 — «Elegir líneas»: deuda exigible y cuánto debe quedar en ella (0 = se anula)."""
+    deuda_id: int
+    queda: float
+
+
+class PreviewIn(BaseModel):
+    colegiado_id: int
+    monto_fijado: Optional[float] = None        # en «Elegir líneas» solo guía: el monto resulta de las líneas
+    declarar_perdida: bool = False
+    lineas: Optional[List[LineaIn]] = None
+
+
 class CrearActaIn(BaseModel):
     colegiado_id: int
-    monto_fijado: float
-    motivo: str
+    monto_fijado: Optional[float] = None
+    motivo: str                                 # una sola glosa por acta (el detalle por línea lo guarda el sistema)
     documento_url: Optional[str] = None
     declarar_perdida: bool = False              # tanda 31: casilla «Declarar perdido el plan …»
     fraccionamiento_id: Optional[int] = None    # eco del plan de la vista previa (confirmación explícita)
+    lineas: Optional[List[LineaIn]] = None      # tanda 36: líneas elegidas
+    huella: Optional[list] = None               # tanda 36: huella de la vista previa (si cambió, 409)
+
+
+def _elegidas(lineas):
+    return None if lineas is None else [{"deuda_id": l.deuda_id, "queda": l.queda} for l in lineas]
 
 
 class FirmarIn(BaseModel):
@@ -82,6 +101,17 @@ def pdf_acta(acta_id: int, member: Member = Depends(firmante), db: Session = Dep
                     headers={"Content-Disposition": 'attachment; filename="%s"' % nombre})
 
 
+@router.post("/preview")
+def preview_lineas(datos: PreviewIn, member: Member = Depends(firmante), db: Session = Depends(get_db)):
+    """Tanda 36: vista previa con monto (regla automática) o con las líneas elegidas. No escribe."""
+    try:
+        return {"ok": True, **svc.get_config(db, _org(member)),
+                **svc.previsualizar(db, datos.colegiado_id, datos.monto_fijado, datos.declarar_perdida,
+                                    user_id=getattr(member, "user_id", None), elegidas=_elegidas(datos.lineas))}
+    except svc.ErrorConciliacion as e:
+        raise _http(e)
+
+
 @router.get("/preview")
 def preview(colegiado_id: int, monto_fijado: float, declarar_perdida: bool = False,
             member: Member = Depends(firmante), db: Session = Depends(get_db)):
@@ -97,14 +127,18 @@ def preview(colegiado_id: int, monto_fijado: float, declarar_perdida: bool = Fal
 
 @router.get("/deuda/{colegiado_id}")
 def deuda(colegiado_id: int, member: Member = Depends(firmante), db: Session = Depends(get_db)):
-    """Deuda total única (la que usa la habilidad) y si tiene plan activo."""
+    """Tanda 36: la misma base que la franja — deuda EXIGIBLE, con «por vencer» aparte (no entra en la conciliación) —,
+    las líneas exigibles en el orden de la regla (para «Elegir líneas») y si tiene plan activo."""
     from app.models import Colegiado
     col = db.query(Colegiado).filter(Colegiado.id == colegiado_id).first()
     if not col:
         raise HTTPException(404, "Colegiado no encontrado")
-    det = svc._detalle_deuda_completo(db, col.id, col.organization_id)   # tanda 35: el acta trabaja con la cifra completa
+    det = svc._detalle_deuda(db, col.id, col.organization_id)
     return {"colegiado_id": col.id, "nombre": col.apellidos_nombres, "matricula": col.codigo_matricula,
-            "deuda_total": det["total"], "condicion": col.condicion, "tiene_plan_activo": bool(det["plan_activo"]),
+            "deuda_total": det["total"], "por_vencer": det["por_vencer"],
+            "por_vencer_detalle": svc.por_vencer_detalle(db, det), "deuda_completa": det["total_con_por_vencer"],
+            "lineas": svc.lineas_exigibles(db, det), "regla": svc.REGLA_AUTOMATICA,
+            "condicion": col.condicion, "tiene_plan_activo": bool(det["plan_activo"]),
             "plan": svc.plan_para_acta(db, col, det)}
 
 
@@ -112,7 +146,8 @@ def deuda(colegiado_id: int, member: Member = Depends(firmante), db: Session = D
 def crear(datos: CrearActaIn, member: Member = Depends(firmante), db: Session = Depends(get_db)):
     try:
         return svc.crear_acta(db, member, datos.colegiado_id, datos.monto_fijado, datos.motivo, datos.documento_url,
-                              declarar_perdida=datos.declarar_perdida, fraccionamiento_id=datos.fraccionamiento_id)
+                              declarar_perdida=datos.declarar_perdida, fraccionamiento_id=datos.fraccionamiento_id,
+                              elegidas=_elegidas(datos.lineas), huella_previa=datos.huella)
     except svc.ErrorConciliacion as e:
         raise _http(e)
 
