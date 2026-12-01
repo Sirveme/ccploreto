@@ -1130,7 +1130,8 @@ async def listar_fraccionamientos_colegiado(
             )
             estado = (
                 "pagada" if c.pagada
-                else ("vencida" if vencida else "pendiente")
+                else ("descartada" if (p.estado or "") == "descartada"     # tanda 39: no se cobra, no vence
+                      else ("vencida" if vencida else "pendiente"))
             )
             cuotas_list.append({
                 "id": c.id,
@@ -1576,6 +1577,7 @@ class MarcarPerdidoSchema(BaseModel):
 _T38_CORTE_MIGRADO = date(2026, 8, 1)
 _T38_NOTA_MIGRADO = "Plan migrado, sin detalle de deudas."
 _T38_NOTA_PROPUESTA = "Propuesta: las deudas se enlazan al pagar la cuota inicial."
+_T39_NOTA_DESCARTADA = "Propuesta descartada: la cuota inicial no se pagó; el plan no tuvo efectos."   # tanda 39
 _T38_TOL_CENTIMOS = 1.00
 
 
@@ -1606,14 +1608,16 @@ def _t38_es_migrado(fr, originales) -> bool:
 def _t38_nota(fr, originales):
     if (fr.estado or "") == "propuesta":
         return _T38_NOTA_PROPUESTA
+    if (fr.estado or "") == "descartada":
+        return _T39_NOTA_DESCARTADA
     if _t38_es_migrado(fr, originales):
         return _T38_NOTA_MIGRADO
     return None
 
 
 def _t38_diferencias(fr, originales, cuotas, header_total, suma_cuotas, suma_originales, suma_originales_saldo):
-    if (fr.estado or "") == "propuesta":
-        return []          # la propuesta solo guarda la inicial y enlaza sus deudas al activarse
+    if (fr.estado or "") in ("propuesta", "descartada"):
+        return []          # la propuesta solo guarda la inicial y enlaza sus deudas al activarse (tanda 39: y la descartada)
     difs = []
     inicial = round(float(fr.cuota_inicial or 0), 2)
     if header_total > 0 and cuotas and abs(suma_cuotas - header_total) > 0.01:
