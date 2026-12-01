@@ -1890,6 +1890,7 @@ async def refinanciar_preview(
     el plan (`_planificar_refinanciamiento`, sin escrituras) con total/mensual/adv 20%."""
     from app.services.fraccionamiento_refinanciar_service import (
         _planificar_refinanciamiento, _es_sano, RefinanciarError,
+        apto_para_refinanciar as _t41_apto,
         configuracion as _t37_cfg, verificar_elegible as _t37_eleg, saldo_base as _t37_saldo,
         reglas_refinanciamiento as _t37_reglas, tipo_plan as _t37_tipo, TIPO_TXT as _T37_TIPO_TXT,
         requiere_aprobacion as _t37_req, cadena as _t37_cadena, texto_cadena as _t37_texto_cadena,
@@ -1949,7 +1950,7 @@ async def refinanciar_preview(
         "fracc_viejo_id": old.id,
         "numero_solicitud": old.numero_solicitud,
         "estado": old.estado,
-        "sano": _es_sano(old),
+        "sano": _t41_apto(db, old),        # tanda 41: un plan perdido por acta ya está conciliado
         "old_saldo": _saldo,
         # Tanda 37
         "bloqueo": bloqueo,

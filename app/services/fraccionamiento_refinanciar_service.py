@@ -7,7 +7,8 @@ Diseño aprobado (Decano):
   • Deuda PUENTE = saldo del viejo UNA sola vez (anti-doble-conteo).
   • Linaje consultable: fraccionamientos.refinanciado_por_id (nuevo → viejo).
   • ALCANCE: solo fraccionamientos SANOS (distinct_venc > 1). Los del batch
-    (saldo sin conciliar) se RECHAZAN con mensaje claro.
+    (saldo sin conciliar) se RECHAZAN con mensaje claro. Tanda 41: salvo un plan PERDIDO cuya pérdida declaró un acta
+    de conciliación ejecutada (el acta ya fijó la deuda: se refinancia su «Saldo por pérdida»).
   • hoy_peru() en los sellos del orquestador.
 
 Tanda 37 (Duilio / Decano, 30-nov-2026) — invariantes sin parámetro:
@@ -197,6 +198,26 @@ def _es_sano(fracc) -> bool:
     return distinct_venc > 1
 
 
+def perdida_por_acta(db: Session, fracc_id: int) -> bool:
+    """Tanda 41: True si un ACTA DE CONCILIACIÓN ejecutada declaró la pérdida de este plan (tanda 31). Si la base aún no
+    tiene las columnas de la tanda 31 (SQL sin correr), ninguna acta pudo declararla: False. Solo lectura; nunca lanza."""
+    try:
+        if db.execute(text("""SELECT 1 FROM information_schema.columns
+                              WHERE table_name = 'actas_conciliacion' AND column_name = 'declara_perdida'""")).first() is None:
+            return False
+        return db.execute(text("""SELECT 1 FROM actas_conciliacion
+                                  WHERE fraccionamiento_id = :f AND declara_perdida AND estado = 'ejecutada' LIMIT 1"""),
+                          {"f": fracc_id}).first() is not None
+    except Exception as e:
+        logger.warning("[refinanciar] no se pudo leer el acta de pérdida del plan %s: %s", fracc_id, e)
+        return False
+
+
+def apto_para_refinanciar(db: Session, fracc) -> bool:
+    """Puerta de «conciliar antes de refinanciar»: plan SANO, o PERDIDO con su pérdida declarada por acta (tanda 41)."""
+    return _es_sano(fracc) or ((fracc.estado or "") == "perdido" and perdida_por_acta(db, fracc.id))
+
+
 def tipo_plan(fracc, hoy=None) -> str:
     """activo_al_dia · activo_con_atrasos · perdido · None (cualquier otro estado)."""
     hoy = hoy or _hoy_peru()
@@ -244,8 +265,9 @@ def verificar_elegible(db: Session, old, cfg: dict = None) -> dict:
         permitidos = ", ".join(TIPO_TXT[t] for t in cfg["que_se_puede"])
         raise RefinanciarError(409, f"Según Parámetros no se puede refinanciar un plan {TIPO_TXT[tipo]}. "
                                     f"Hoy se permite: {permitidos}.")
-    # GATE de alcance: solo SANOS. Batch (dv<=1) → conciliación previa.
-    if not _es_sano(old):
+    # GATE de alcance: solo SANOS. Batch (dv<=1) → conciliación previa. Tanda 41: un plan perdido por ACTA ya está
+    # conciliado (el acta fijó su saldo por pérdida): no se le exige otra conciliación.
+    if not apto_para_refinanciar(db, old):
         raise RefinanciarError(409, f"El plan {old.numero_solicitud} necesita conciliar su deuda antes de refinanciar.")
     # Tanda 13: si el colegiado tiene OTRO plan activo (p. ej. uno del lote migrado por la misma deuda),
     # refinanciar este dejaría vivo el duplicado → requiere conciliación primero.
