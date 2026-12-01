@@ -34,9 +34,14 @@ NOTA_REFINANCIAMIENTO = ("El refinanciamiento usa los parámetros de Fraccionami
 
 def _t37_validar_refinanciamiento(clave, valor):
     """Tanda 37: valida y normaliza un parámetro de la sección «refinanciamiento». Lanza HTTPException."""
-    from app.services.fraccionamiento_refinanciar_service import CLAVES, NIVELES, TIPOS_PLAN
+    from app.services.fraccionamiento_refinanciar_service import CLAVES, NIVELES, TIPOS_PLAN, MODOS_MIGRADO
     if clave not in CLAVES:
         raise HTTPException(400, NOTA_REFINANCIAMIENTO + " Edita los demás valores en la sección Fraccionamiento.")
+    if clave == "migrado_saldo_incierto":                       # tanda 43
+        v = str(valor or "").strip().lower()
+        if v not in MODOS_MIGRADO:
+            raise HTTPException(400, "Elija: bloquear, advertir o permitir.")
+        return v
     if clave == "nivel_aprobacion":
         v = str(valor or "").strip().lower()
         if v not in NIVELES:
@@ -57,6 +62,8 @@ def _t37_validar_refinanciamiento(clave, valor):
         raise HTTPException(400, "Escriba un número entero de 0 o más.")
     if clave == "inicial_pct" and f > 100:
         raise HTTPException(400, "El porcentaje va de 0 a 100.")
+    if clave == "migrado_cuotas_refuerzo" and f < 1:            # tanda 43
+        raise HTTPException(400, "Escriba un número entero de 1 o más.")
     return int(f)
 
 

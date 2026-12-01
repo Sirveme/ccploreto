@@ -37,6 +37,11 @@
                  ["por_umbral", "Por umbral (solo si el total supera el umbral)"]];
   var TIPOS_PLAN = [["activo_al_dia", "Plan vigente al día"], ["activo_con_atrasos", "Plan vigente con cuotas atrasadas"],
                     ["perdido", "Plan declarado perdido"]];
+  // Tanda 43 — plan migrado (una sola fecha de vencimiento) con saldo incierto.
+  var MODOS_MIGRADO = [["bloquear", "Bloquear (exige conciliar antes)"],
+                       ["advertir", "Advertir y registrar (casilla «Entiendo el riesgo» + motivo)"],
+                       ["permitir", "Permitir (sin aviso)"]];
+  var URL_INFORME_INCIERTO = "/api/secretaria/refinanciamientos/saldo-incierto?formato=csv";
 
   // ── Carga inicial: secciones → selector ──
   // Lista determinística: Fraccionamiento · Refinanciamiento (parámetros versionados)
@@ -118,6 +123,20 @@
           if (d.nota) { nota.textContent = d.nota; nota.style.display = ""; }
           else { nota.textContent = ""; nota.style.display = "none"; }
         }
+        // Tanda 43: informe para Administración (solo lectura): refinanciamientos creados con saldo incierto.
+        var inf = document.getElementById("pxInformeIncierto");
+        if (!inf && nota && nota.parentNode && document.createElement) {
+          inf = document.createElement("div");
+          inf.id = "pxInformeIncierto";
+          inf.style.margin = "6px 0 10px";
+          nota.parentNode.insertBefore(inf, nota.nextSibling);
+        }
+        if (inf) {
+          var esRefi = seccion === "refinanciamiento";
+          inf.innerHTML = esRefi ? '<a class="px-btn px-btn-hist" href="' + URL_INFORME_INCIERTO + '">' +
+            'Descargar informe: refinanciamientos con saldo incierto (CSV)</a>' : "";
+          inf.style.display = esRefi ? "" : "none";
+        }
         // Sección oculta (p. ej. Refinanciamiento): solo la nota, sin tabla ni pie.
         var hoja = document.querySelector(".px-sheet"), pie = document.getElementById("pxNotaFijos");
         if (hoja) hoja.style.display = d.oculta ? "none" : "";
@@ -167,6 +186,12 @@
       input = '<select class="px-in" id="' + id + '" data-orig="' + esc(nv) + '" onchange="pxOnChange(\'' + p.clave + '\')">' +
         NIVELES.map(function (o) {
           return '<option value="' + o[0] + '"' + (o[0] === nv ? " selected" : "") + '>' + esc(o[1]) + '</option>';
+        }).join("") + '</select>';
+    } else if (seccionActual === "refinanciamiento" && p.clave === "migrado_saldo_incierto") {
+      var mv = String(p.valor || "advertir");
+      input = '<select class="px-in" id="' + id + '" data-orig="' + esc(mv) + '" onchange="pxOnChange(\'' + p.clave + '\')">' +
+        MODOS_MIGRADO.map(function (o) {
+          return '<option value="' + o[0] + '"' + (o[0] === mv ? " selected" : "") + '>' + esc(o[1]) + '</option>';
         }).join("") + '</select>';
     } else if (seccionActual === "refinanciamiento" && p.clave === "que_se_puede") {
       // Casillas: el valor se guarda como texto "a,b,c".

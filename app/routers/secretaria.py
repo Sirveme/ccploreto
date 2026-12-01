@@ -1857,23 +1857,42 @@ class RefinanciarRequest(BaseModel):
     metodo_pago_inicial: str = "efectivo"
     operacion_inicial: Optional[str] = None
     monto_cuota_mensual: Optional[float] = None
+    acepta_riesgo: bool = False                 # tanda 43: plan migrado con saldo incierto (Parámetros = advertir)
+    motivo_riesgo: Optional[str] = None
 
 
-def _adicionales_exigibles(db, colegiado_id, solo_ids=None):
-    """Deudas del colegiado elegibles para foldear en un refinanciamiento:
-    vivas, con saldo, SIN fracc, pending/partial y — CLAVE — SOLO EXIGIBLES
-    (notificada/notif_tacita). Excluye no_notificada (no es cobrable aún)."""
+def _adicionales_exigibles(db, colegiado_id, solo_ids=None, organization_id=1, excluir_origen=None):
+    """Deudas FUERA del plan que se pueden sumar a un refinanciamiento: vivas, con saldo, sin plan, pending/partial.
+    Tanda 43: con las MISMAS reglas que Fraccionamiento (fraccionamiento_reglas.evaluar_deuda: no entran las del
+    Acuerdo 007, las ordinarias futuras ni los tipos/conceptos excluidos en Parámetros). Antes exigía
+    estado_notificacion = notificada/notif_tacita, que ninguna deuda tiene (todas no_notificada): la lista salía
+    siempre vacía. excluir_origen: el «Saldo por pérdida» del propio plan (entra solo, no como adicional).
+    Devuelve [(deuda, evaluación)]."""
+    from app.services.fraccionamiento_reglas import evaluar_deuda
+    from app.services.fraccionamiento_refinanciar_service import reglas_refinanciamiento
     q = db.query(Debt).filter(
         Debt.colegiado_id == colegiado_id,
         Debt.fraccionamiento_id == None,  # noqa: E711
         Debt.estado_gestion.in_(["vigente", "en_cobranza"]),
         Debt.status.in_(["pending", "partial"]),
         Debt.balance > 0,
-        Debt.estado_notificacion.in_(["notificada", "notif_tacita"]),
     )
+    if excluir_origen is not None:
+        # fraccionamiento_id_origen no está mapeada en el ORM: SQL crudo
+        _excl = [r[0] for r in db.execute(text("SELECT id FROM debts WHERE fraccionamiento_id_origen = :f"),
+                                          {"f": excluir_origen}).fetchall()]
+        if _excl:
+            q = q.filter(~Debt.id.in_(_excl))
     if solo_ids is not None:
         q = q.filter(Debt.id.in_(solo_ids))
-    return q.order_by(Debt.periodo.asc().nullslast(), Debt.id.asc()).all()
+    R = reglas_refinanciamiento(db, organization_id or 1)
+    hoy = datetime.now(PERU_TZ).date()
+    out = []
+    for d in q.order_by(Debt.periodo.asc().nullslast(), Debt.id.asc()).all():
+        e = evaluar_deuda(d, R, hoy)
+        if e.get("mostrar", True) and e.get("fraccionable", True):
+            out.append((d, e))
+    return out
 
 
 @router.get("/fraccionamientos/{fracc_id}/refinanciar-preview")
@@ -1903,17 +1922,22 @@ async def refinanciar_preview(
     # Tanda 37: ¿se puede refinanciar según Parámetros (tipo de plan, máximo por deuda, otro plan)?
     _cfg = _t37_cfg(db, old.organization_id)
     bloqueo = None
+    _incierto = None
     try:
-        _t37_eleg(db, old, _cfg)
+        _incierto = (_t37_eleg(db, old, _cfg) or {}).get("saldo_incierto")     # tanda 43
     except RefinanciarError as e:
         bloqueo = e.detail
     _tipo = _t37_tipo(old)
 
-    disponibles = [
-        {"id": d.id, "concept": d.concept, "periodo": d.periodo,
-         "balance": float(d.balance or 0)}
-        for d in _adicionales_exigibles(db, old.colegiado_id)
-    ]
+    # Tanda 43: las deudas fuera del plan se marcan como en Fraccionamiento (mismas reglas: ordinarias vencidas y
+    # multas marcadas; las ordinarias vencidas del año, obligatorias si Parámetros lo dice; no se muestran las que no
+    # entran: futuras, Acuerdo 007, tipos o conceptos excluidos).
+    disponibles = []
+    for d, _e in _adicionales_exigibles(db, old.colegiado_id, organization_id=old.organization_id, excluir_origen=old.id):
+        disponibles.append({"id": d.id, "concept": d.concept, "periodo": d.periodo, "debt_type": d.debt_type,
+                            "balance": float(d.balance or 0),
+                            "preseleccionada": bool(_e.get("preseleccionada")), "bloqueada": bool(_e.get("bloqueada")),
+                            "categoria": _e.get("categoria")})
 
     # Tanda 12: al abrir, sin escribir nada, se ve el total a refinanciar y su detalle
     # (cuotas impagas del plan) y el plan nuevo con valores sugeridos.
@@ -1929,12 +1953,19 @@ async def refinanciar_preview(
     if old.estado != "activo":
         impagas = []          # tanda 37: un plan perdido ya no tiene cuotas que cobrar (se refinancia su saldo por pérdida)
     _saldo = _t37_saldo(db, old)
-    ini_sugerida = _t37_ini_min(_saldo, _R)     # fórmula congelada; % y piso propios del refinanciamiento si los hay
-    cuotas_sugeridas = 2
-    for n in range(min(12, int(_cmax)), 1, -1):          # el mayor N (≤ 12) cuya cuota alcanza el mínimo
-        if (_saldo - ini_sugerida) / n >= _cmin:
-            cuotas_sugeridas = n
-            break
+
+    def _t43_sugerir(base):
+        ini = _t37_ini_min(base, _R)         # fórmula congelada; % y piso propios del refinanciamiento si los hay
+        n_sug = 2
+        for n in range(min(12, int(_cmax)), 1, -1):      # el mayor N (≤ 12) cuya cuota alcanza el mínimo
+            if (base - ini) / n >= _cmin:
+                n_sug = n
+                break
+        return ini, n_sug
+    ini_sugerida, cuotas_sugeridas = _t43_sugerir(_saldo)
+    # Tanda 43: las deudas fuera del plan vienen marcadas: el modal usa la sugerencia sobre saldo + marcadas.
+    _base_sug = round(_saldo + sum(a["balance"] for a in disponibles if a.get("preseleccionada")), 2)
+    ini_sug_marcadas, cuotas_sug_marcadas = _t43_sugerir(_base_sug)
     if inicial is None and cuotas is None:
         inicial, cuotas = ini_sugerida, cuotas_sugeridas
 
@@ -1951,6 +1982,7 @@ async def refinanciar_preview(
         "numero_solicitud": old.numero_solicitud,
         "estado": old.estado,
         "sano": _t41_apto(db, old),        # tanda 41: un plan perdido por acta ya está conciliado
+        "saldo_incierto": _incierto,       # tanda 43: plan migrado (advertir / permitir); None si no aplica o bloquea
         "old_saldo": _saldo,
         # Tanda 37
         "bloqueo": bloqueo,
@@ -1966,6 +1998,9 @@ async def refinanciar_preview(
         "cuotas_vencidas": sum(1 for x in impagas if x["vencida"]),
         "inicial_sugerida": ini_sugerida,
         "cuotas_sugeridas": cuotas_sugeridas,
+        "inicial_sugerida_marcadas": ini_sug_marcadas,     # tanda 43: con las deudas fuera del plan ya marcadas
+        "cuotas_sugeridas_marcadas": cuotas_sug_marcadas,
+        "total_marcadas": _base_sug,
         "adicionales_disponibles": disponibles,
         "plan": plan,
         "plan_error": plan_error,
@@ -1989,14 +2024,15 @@ async def refinanciar(
         raise HTTPException(404, "Fraccionamiento no encontrado")
 
     if datos.deudas_adicionales_ids:
-        exig = {d.id for d in _adicionales_exigibles(
-            db, old.colegiado_id, solo_ids=datos.deudas_adicionales_ids)}
+        exig = {d.id for d, _e in _adicionales_exigibles(
+            db, old.colegiado_id, solo_ids=datos.deudas_adicionales_ids,
+            organization_id=old.organization_id, excluir_origen=old.id)}
         no_exig = set(datos.deudas_adicionales_ids) - exig
         if no_exig:
             raise HTTPException(
                 400,
-                f"Deudas no exigibles o no elegibles (¿no notificadas / ya fraccionadas?): "
-                f"{sorted(no_exig)}"
+                "Alguna deuda elegida no se puede sumar (ya está en un plan, está pagada o no entra según las reglas "
+                f"de Fraccionamiento): {sorted(no_exig)}. Cierre y vuelva a abrir Refinanciar."
             )
 
     user_id = current_member.user_id if current_member.user_id else current_member.id
@@ -2007,9 +2043,78 @@ async def refinanciar(
             monto_cuota_mensual=datos.monto_cuota_mensual,
             metodo_pago_inicial=datos.metodo_pago_inicial,
             operacion_inicial=datos.operacion_inicial,
+            acepta_riesgo=datos.acepta_riesgo,          # tanda 43
+            motivo_riesgo=datos.motivo_riesgo,
+            actor_rol=getattr(current_member, "role", None),
         )
     except RefinanciarError as e:
         raise HTTPException(e.status_code, e.detail)
+
+
+# ── Tanda 43: informe «refinanciamientos creados con saldo incierto» (solo lectura) ─────────────────────────────
+_T43_ROLES_INFORME = ("admin", "tesorero", "decano", "sote")
+
+
+@router.get("/refinanciamientos/saldo-incierto")
+async def t43_informe_saldo_incierto(
+    formato: str = Query("json"),
+    db: Session = Depends(get_db),
+    current_member: Member = Depends(exigir_roles(*_T43_ROLES_INFORME,
+                                                  mensaje="Este informe lo ven Administración, Tesorería y el Decano.")),
+):
+    """Refinanciamientos creados sobre un plan migrado con saldo incierto: colegiado, plan, saldo, quién aceptó el
+    riesgo, cuándo y con qué motivo (de la Auditoría, acción refi_saldo_incierto). formato=csv para Excel."""
+    from app.services.fraccionamiento_refinanciar_service import ACCION_SALDO_INCIERTO
+    filas = db.execute(text("""
+        SELECT a.created_at, a.actor_nombre, a.actor_rol, a.monto, a.detalle, a.entidad_id,
+               f.estado, f.numero_solicitud, c.codigo_matricula, c.apellidos_nombres
+        FROM audit_log_finanzas a
+        LEFT JOIN fraccionamientos f ON f.id = a.entidad_id
+        LEFT JOIN colegiados c ON c.id = f.colegiado_id
+        WHERE a.accion = :acc AND a.organization_id = :org
+        ORDER BY a.created_at DESC, a.id DESC"""), {"acc": ACCION_SALDO_INCIERTO,
+                                                    "org": current_member.organization_id or 1}).fetchall()
+
+    def _v(det, k):
+        try:
+            return ((det or {}).get("cambios") or {}).get(k, {}).get("despues")
+        except Exception:
+            return None
+
+    out = []
+    for r in filas:
+        det = r.detalle or {}
+        out.append({
+            "fecha": r.created_at.astimezone(PERU_TZ).strftime("%d/%m/%Y %H:%M") if r.created_at else "",
+            "matricula": r.codigo_matricula, "colegiado": r.apellidos_nombres,
+            "plan_migrado": _v(det, "plan_migrado"),
+            "plan_nuevo": r.numero_solicitud or ("propuesta #%s" % r.entidad_id),
+            "estado_actual": r.estado,
+            "saldo_incierto": float(r.monto or 0),
+            "total_refinanciado": _v(det, "total_refinanciado"),
+            "aviso_reforzado": _v(det, "aviso_reforzado"),
+            "acepto": "%s (%s)" % (r.actor_nombre or "—", r.actor_rol or "—"),
+            "motivo": det.get("motivo") or "",
+            "nota_migracion": _v(det, "nota_migracion"),
+            "modo": _v(det, "modo"),
+        })
+    if (formato or "").lower() != "csv":
+        return {"refinanciamientos": out, "total": len(out)}
+    import csv as _t43_csv
+    import io as _t43_io
+    buf = _t43_io.StringIO()
+    w = _t43_csv.writer(buf, delimiter=";")
+    cab = [("fecha", "Fecha (Lima)"), ("matricula", "Matrícula"), ("colegiado", "Colegiado"),
+           ("plan_migrado", "Plan migrado"), ("plan_nuevo", "Plan nuevo"), ("estado_actual", "Estado actual"),
+           ("saldo_incierto", "Saldo incierto (S/)"), ("total_refinanciado", "Total refinanciado (S/)"),
+           ("aviso_reforzado", "Aviso reforzado"), ("acepto", "Aceptó el riesgo"), ("motivo", "Motivo"),
+           ("nota_migracion", "Nota de la migración"), ("modo", "Parámetro")]
+    w.writerow([c[1] for c in cab])
+    for f in out:
+        w.writerow(["" if f.get(k) is None else f.get(k) for k, _ in cab])
+    from fastapi.responses import Response as _T43Resp
+    return _T43Resp(content="\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="refinanciamientos_saldo_incierto.csv"'})
 
 
 def _t37_info_plan(db, fracc):

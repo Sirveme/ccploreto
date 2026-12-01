@@ -28,6 +28,7 @@ Parámetros (sección «refinanciamiento»; sin fila → valor por defecto del c
 """
 from datetime import datetime, timezone, timedelta
 import logging
+import re
 
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -80,7 +81,17 @@ TIPOS_PLAN = ("activo_al_dia", "activo_con_atrasos", "perdido")
 TIPO_TXT = {"activo_al_dia": "vigente y al día", "activo_con_atrasos": "vigente con cuotas atrasadas",
             "perdido": "declarado perdido"}
 NIVELES = ("ninguna", "previa", "por_umbral")
-CLAVES = ("nivel_aprobacion", "umbral_aprobacion", "max_por_deuda", "que_se_puede", "inicial_pct", "inicial_monto_min")
+CLAVES = ("nivel_aprobacion", "umbral_aprobacion", "max_por_deuda", "que_se_puede", "inicial_pct", "inicial_monto_min",
+          "migrado_saldo_incierto", "migrado_cuotas_refuerzo")          # tanda 43: las 2 últimas
+# Tanda 43 — plan migrado (una sola fecha de vencimiento) con saldo incierto: qué hace el sistema al refinanciarlo.
+MODOS_MIGRADO = ("bloquear", "advertir", "permitir")
+MODO_MIGRADO_TXT = {"bloquear": "bloquear (exige conciliar antes)", "advertir": "advertir y registrar",
+                    "permitir": "permitir (sin aviso)"}
+CUOTAS_REFUERZO_DEFECTO = 12
+MOTIVO_RIESGO_MIN = 10
+ACCION_SALDO_INCIERTO = "refi_saldo_incierto"     # audit_log_finanzas.accion (informe para Administración)
+_PAGO_EN_NOTA = re.compile(r"pag[oó]\s+todo|cancel[oó]|al\s+d[ií]a|pagad[oa]|sin\s+deuda|no\s+debe|ya\s+pag", re.I)
+_MARCA_OPERADOR = re.compile(r"\[[A-Z][A-Z_\-]*:\d+\]\s*")    # «[EDIT-SECRETARIA:12345678]» → no se muestra el documento
 ROLES_APRUEBAN = ("admin", "tesorero")          # nunca sote
 TIPO_REQUIERE = "refi_requiere_aprobacion"   # debt_actions.tipo (máx. 30 caracteres), en la inicial de la propuesta
 TIPO_APROBACION = "refi_aprobado"
@@ -113,10 +124,21 @@ def configuracion(db: Session, org_id: int = 1) -> dict:
     que = [x.strip() for x in str(_param(db, "que_se_puede", org_id, "") or "").split(",") if x.strip() in TIPOS_PLAN]
     pct = _param(db, "inicial_pct", org_id, None)
     piso = _param(db, "inicial_monto_min", org_id, None)
+    # Tanda 43: sin fila, CCPL (org 1) = advertir y registrar; otro colegio = bloquear.
+    migrado = str(_param(db, "migrado_saldo_incierto", org_id, "") or "").strip().lower()
+    if migrado not in MODOS_MIGRADO:
+        migrado = "advertir" if org_id == 1 else "bloquear"
+    try:
+        refuerzo = int(float(_param(db, "migrado_cuotas_refuerzo", org_id, CUOTAS_REFUERZO_DEFECTO)))
+    except (TypeError, ValueError):
+        refuerzo = CUOTAS_REFUERZO_DEFECTO
+    if refuerzo < 1:
+        refuerzo = CUOTAS_REFUERZO_DEFECTO
     return {"nivel_aprobacion": nivel, "umbral_aprobacion": umbral, "max_por_deuda": maximo,
             "que_se_puede": que or list(TIPOS_PLAN),
             "inicial_pct": float(pct) if pct is not None else None,
-            "inicial_monto_min": float(piso) if piso is not None else None}
+            "inicial_monto_min": float(piso) if piso is not None else None,
+            "migrado_saldo_incierto": migrado, "migrado_cuotas_refuerzo": refuerzo}
 
 
 def requiere_aprobacion(cfg: dict, total: float) -> bool:
@@ -218,6 +240,55 @@ def apto_para_refinanciar(db: Session, fracc) -> bool:
     return _es_sano(fracc) or ((fracc.estado or "") == "perdido" and perdida_por_acta(db, fracc.id))
 
 
+def nota_migracion(db: Session, colegiado_id: int) -> dict:
+    """Tanda 43: nota que dejó la secretaria al migrar el fraccionamiento del colegiado (deuda marca «Saldo de
+    Fraccionamiento (revisar)», origen 'migracion_xlsx') y si indica pago («PAGÓ TODO», «al día»…). Solo lectura."""
+    try:
+        filas = db.execute(text("""
+            SELECT coalesce(d.concept, ''), coalesce(d.notes, '')
+            FROM debts d
+            WHERE d.colegiado_id = :c AND d.origen = 'migracion_xlsx'
+              AND coalesce(d.concept, '') ILIKE 'Saldo de Fraccionamiento%'      -- la marca que dejó la secretaria
+            ORDER BY d.id"""), {"c": colegiado_id}).fetchall()
+    except Exception as e:
+        logger.warning("[refinanciar] no se pudo leer la nota de migración del colegiado %s: %s", colegiado_id, e)
+        return {"texto": None, "indica_pago": False}
+    partes = []
+    for concepto, notas in filas:
+        t = _MARCA_OPERADOR.sub("", ("%s — %s" % (concepto.strip(), notas.strip())).strip(" —"))
+        t = re.sub(r"\s+", " ", t).strip()
+        if t and t not in partes:
+            partes.append(t)
+    texto = " | ".join(partes)[:400] or None
+    return {"texto": texto, "indica_pago": bool(texto and _PAGO_EN_NOTA.search(texto))}
+
+
+def info_saldo_incierto(db: Session, fracc, cfg: dict) -> dict:
+    """Tanda 43: datos del aviso «saldo de plan migrado con datos inciertos» (la marca «una sola fecha» no se toca)."""
+    n_cuotas = sum(1 for c in fracc.cuotas if (c.numero_cuota or 0) >= 1)
+    nota = nota_migracion(db, fracc.colegiado_id)
+    limite = int(cfg.get("migrado_cuotas_refuerzo") or CUOTAS_REFUERZO_DEFECTO)
+    razones = []
+    if n_cuotas > limite:
+        razones.append("tiene %d cuotas (más de %d)" % (n_cuotas, limite))
+    if nota["indica_pago"]:
+        razones.append("la nota de la migración indica pago")
+    reforzado = bool(razones)
+    saldo = saldo_base(db, fracc)
+    if reforzado:
+        texto = ("RIESGO ALTO: saldo de plan migrado con datos inciertos; se sugiere conciliar. Este plan %s: es posible "
+                 "que el colegiado ya haya pagado parte o todo este saldo (%s) en el sistema anterior. Verifique con la "
+                 "ficha del sistema anterior antes de continuar." % (" y ".join(razones), _sol(saldo)))
+    else:
+        texto = ("RIESGO: saldo de plan migrado con datos inciertos; se sugiere conciliar. Este plan viene de la migración "
+                 "del sistema anterior (todas sus cuotas con la misma fecha): su saldo (%s) puede no descontar pagos hechos "
+                 "antes." % _sol(saldo))
+    return {"modo": cfg["migrado_saldo_incierto"], "reforzado": reforzado, "razones": razones, "n_cuotas": n_cuotas,
+            "limite_cuotas": limite, "saldo": saldo, "nota_migracion": nota["texto"], "nota_indica_pago": nota["indica_pago"],
+            "texto": texto, "motivo_min": MOTIVO_RIESGO_MIN,
+            "pide_aceptacion": cfg["migrado_saldo_incierto"] == "advertir"}
+
+
 def tipo_plan(fracc, hoy=None) -> str:
     """activo_al_dia · activo_con_atrasos · perdido · None (cualquier otro estado)."""
     hoy = hoy or _hoy_peru()
@@ -267,8 +338,13 @@ def verificar_elegible(db: Session, old, cfg: dict = None) -> dict:
                                     f"Hoy se permite: {permitidos}.")
     # GATE de alcance: solo SANOS. Batch (dv<=1) → conciliación previa. Tanda 41: un plan perdido por ACTA ya está
     # conciliado (el acta fijó su saldo por pérdida): no se le exige otra conciliación.
+    # Tanda 43: el plan migrado (saldo incierto) ya no se bloquea siempre: depende de Parámetros
+    # (bloquear | advertir y registrar | permitir). La marca «una sola fecha» no se toca.
+    incierto = None
     if not apto_para_refinanciar(db, old):
-        raise RefinanciarError(409, f"El plan {old.numero_solicitud} necesita conciliar su deuda antes de refinanciar.")
+        if cfg.get("migrado_saldo_incierto", "bloquear") == "bloquear":
+            raise RefinanciarError(409, f"El plan {old.numero_solicitud} necesita conciliar su deuda antes de refinanciar.")
+        incierto = info_saldo_incierto(db, old, cfg)
     # Tanda 13: si el colegiado tiene OTRO plan activo (p. ej. uno del lote migrado por la misma deuda),
     # refinanciar este dejaría vivo el duplicado → requiere conciliación primero.
     otro = db.query(Fraccionamiento).filter(
@@ -292,7 +368,7 @@ def verificar_elegible(db: Session, old, cfg: dict = None) -> dict:
         de_donde = (" Este plan ya es el %s." % texto_cadena(anteriores)) if anteriores else ""
         raise RefinanciarError(409, "Esta deuda ya llegó al máximo de %d refinanciamiento%s fijado en Parámetros.%s"
                                     % (cfg["max_por_deuda"], "" if cfg["max_por_deuda"] == 1 else "s", de_donde))
-    return {"tipo": tipo, "orden": orden, "anteriores": anteriores}
+    return {"tipo": tipo, "orden": orden, "anteriores": anteriores, "saldo_incierto": incierto}
 
 
 def _planificar_refinanciamiento(
@@ -420,6 +496,7 @@ def _planificar_refinanciamiento(
         "advertencia_20": inicial_bajo_min and not inicial_bloquea,
         "bloquearia_20": inicial_bajo_min and inicial_bloquea,
         "orden_ejecucion": "propuesta -> (pago de la inicial) -> puente + cerrar viejo + activar",
+        "saldo_incierto": eleg.get("saldo_incierto"),          # tanda 43
     }
 
 
@@ -434,6 +511,9 @@ def _ejecutar_refinanciamiento(
     metodo_pago_inicial: str = "efectivo",
     operacion_inicial=None,
     reevaluar_habilidad: bool = True,
+    acepta_riesgo: bool = False,
+    motivo_riesgo: str = None,
+    actor_rol: str = None,
 ) -> dict:
     """Crea la PROPUESTA de refinanciamiento. Una transacción (commit al final). No toca el plan anterior."""
     from dateutil.relativedelta import relativedelta
@@ -446,6 +526,12 @@ def _ejecutar_refinanciamiento(
     if plan.get("bloquearia_20"):
         raise RefinanciarError(400, "La cuota inicial (S/ %.2f) es menor a la mínima de S/ %.2f fijada en Parámetros."
                                     % (plan["monto_inicial"], plan["minimo_inicial_20"]))
+    # Tanda 43: plan migrado en modo «advertir»: casilla «Entiendo el riesgo» + motivo, antes de escribir nada.
+    incierto = plan.get("saldo_incierto")
+    motivo_riesgo = (motivo_riesgo or "").strip()
+    if incierto and incierto["pide_aceptacion"] and (not acepta_riesgo or len(motivo_riesgo) < MOTIVO_RIESGO_MIN):
+        raise RefinanciarError(400, "Este plan viene de la migración y su saldo es incierto: para crear la propuesta marque "
+                                    "«Entiendo el riesgo» y escriba el motivo (mínimo %d caracteres)." % MOTIVO_RIESGO_MIN)
     # Una propuesta de un día anterior sin pagar se descarta antes (hace su propio commit; aún no se escribió nada).
     descartar_si_vencida(db, plan["colegiado_id"])
 
@@ -508,6 +594,21 @@ def _ejecutar_refinanciamiento(
                      "aprobacion": {"antes": "—", "despues": ("requerida (%s)" % plan["nivel_aprobacion"])
                                     if plan["requiere_aprobacion"] else "no requerida"},
                      "total_consolidado": {"antes": "—", "despues": float(plan["total_consolidado"] or 0)}})
+    if incierto:
+        # Tanda 43: quién aceptó el riesgo, cuándo (created_at), el saldo, el motivo y la nota de la migración.
+        auditar(db, accion=ACCION_SALDO_INCIERTO, entidad_tipo="fraccionamientos", entidad_id=nuevo.id,
+                colegiado_id=old.colegiado_id, monto=float(incierto["saldo"] or 0), actor_id=user_id, actor_rol=actor_rol,
+                org_id=old.organization_id, plan="Propuesta de %s (plan migrado)" % old.numero_solicitud,
+                motivo=(motivo_riesgo or "(sin motivo: Parámetros = permitir)"),
+                cambios={"plan_migrado": {"antes": "—", "despues": old.numero_solicitud},
+                         "saldo_incierto": {"antes": "—", "despues": float(incierto["saldo"] or 0)},
+                         "total_refinanciado": {"antes": "—", "despues": float(plan["total_consolidado"] or 0)},
+                         "modo": {"antes": "—", "despues": MODO_MIGRADO_TXT.get(incierto["modo"], incierto["modo"])},
+                         "riesgo_aceptado": {"antes": "—", "despues": "sí" if incierto["pide_aceptacion"] else "no se pidió"},
+                         "aviso_reforzado": {"antes": "—", "despues": ("sí: " + "; ".join(incierto["razones"]))
+                                             if incierto["reforzado"] else "no"},
+                         "n_cuotas_plan_migrado": {"antes": "—", "despues": incierto["n_cuotas"]},
+                         "nota_migracion": {"antes": "—", "despues": incierto["nota_migracion"] or "(sin nota)"}})
     db.commit()
 
     logger.info("REFINANCIAMIENTO PROPUESTO fracc %s -> propuesta %s por user=%s: total=%s inicial=%s adic=%s",
@@ -551,9 +652,13 @@ def refinanciar_core(
     metodo_pago_inicial: str = "efectivo",
     operacion_inicial=None,
     reevaluar_habilidad: bool = True,
+    acepta_riesgo: bool = False,
+    motivo_riesgo: str = None,
+    actor_rol: str = None,
 ) -> dict:
     """Tanda 37: crea la PROPUESTA de refinanciamiento (el plan anterior no cambia hasta el pago de la inicial).
-    Atómico. Lanza RefinanciarError en los casos inválidos."""
+    Atómico. Lanza RefinanciarError en los casos inválidos. Tanda 43: acepta_riesgo/motivo_riesgo para un plan
+    migrado con saldo incierto (Parámetros = advertir)."""
     plan = _planificar_refinanciamiento(
         db, fracc_viejo_id, deudas_adicionales_ids, monto_inicial, num_cuotas)
     try:
@@ -563,6 +668,9 @@ def refinanciar_core(
             metodo_pago_inicial=metodo_pago_inicial,
             operacion_inicial=operacion_inicial,
             reevaluar_habilidad=reevaluar_habilidad,
+            acepta_riesgo=acepta_riesgo,
+            motivo_riesgo=motivo_riesgo,
+            actor_rol=actor_rol,
         )
     except Exception:
         db.rollback()   # atomicidad: cualquier fallo revierte TODO
