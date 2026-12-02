@@ -27,6 +27,7 @@ window.ModalPagos = {
     // ── INIT ─────────────────────────────────────────────────
     init() {
         this._injectStyles();
+        this._ppDock();   // tanda 45
         document.addEventListener('click', e => {
             if (!e.target.closest('#modal-pagos')) return;
             const tab  = e.target.closest('[data-pagos-tab]');
@@ -39,6 +40,10 @@ window.ModalPagos = {
         document.addEventListener('change', e => {
             if (!e.target.closest('#modal-pagos')) return;
             if (e.target.name === 'n_cuotas')         this._actualizarCalculoCuotas(parseInt(e.target.value));
+            if (e.target.name === 'pp_meses') {   // tanda 45
+                const t = document.getElementById('mp-pp-total');
+                if (t) t.innerHTML = this._ppTotalHtml(parseInt(e.target.value) || 0);
+            }
 
             if (e.target.dataset.cantidadId) this._setCantidad(parseInt(e.target.dataset.cantidadId), parseInt(e.target.value)||1);
         });
@@ -56,6 +61,7 @@ window.ModalPagos = {
         if (a === 'agregar')             this._agregarAlCarrito(id);
         if (a === 'quitar')              this._quitarDelCarrito(id);
         if (a === 'pagar-carrito')       this._pagarCarrito();
+        if (a === 'pp-pagar-online')     this._ppPagarOnline();   // tanda 45
     },
 
     // ── ABRIR ─────────────────────────────────────────────────
@@ -69,6 +75,7 @@ window.ModalPagos = {
             this._buildModalHTML(modal);
         }
 
+        if (tabInicial && typeof tabInicial === 'object' && 'descuento_anual' in tabInicial) tabInicial = 'futuro';   // tanda 45
         if (tabInicial) this.tabActiva = tabInicial;
 
         if (typeof Modal !== 'undefined') Modal.open('modal-pagos');
@@ -352,8 +359,8 @@ window.ModalPagos = {
         const hoy   = new Date();
         const mes   = hoy.getMonth() + 1;
 
-        // Descuento por pronto pago
-        const descPct = mes === 1 ? 0.30 : mes === 2 ? 0.20 : mes === 3 ? 0.10 : 0;
+        // Tanda 45: el descuento ya no es fijo por mes (contradecía al servidor). El pronto pago va en #mp-pp.
+        const descPct = 0;
 
         let html = '';
 
@@ -440,7 +447,103 @@ window.ModalPagos = {
             </div>`;
         }
 
-        el.innerHTML = html;
+        el.innerHTML = '<div id="mp-pp"></div>' + html;   // tanda 45
+        this._ppCargar();
+    },
+
+    // ── TANDA 45: PRONTO PAGO (parámetros del servidor; reemplaza el 30/20/10 % fijo) ──
+    // Solo OpenPay: las cuotas se preparan al precio neto en el servidor y se pagan como deudas concretas.
+    _pp: null,
+
+    async _ppCargar() {
+        const box = document.getElementById('mp-pp');
+        if (!box) return;
+        try {
+            const r = await fetch('/api/pronto-pago/mi-estado');
+            this._pp = r.ok ? await r.json() : null;
+        } catch (e) { this._pp = null; }
+        this._ppRender();
+    },
+
+    _ppLibres() {
+        return ((this._pp && this._pp.meses) || []).filter(m => ['por_crear', 'pendiente', 'preparada'].includes(m.estado));
+    },
+
+    _ppRender() {
+        const box = document.getElementById('mp-pp');
+        if (!box) return;
+        const e = this._pp;
+        if (!e || !e.disponible) { box.innerHTML = ''; return; }
+        const libres = this._ppLibres();
+        const opts = libres.map((m, i) => `<option value="${i + 1}"${i + 1 === libres.length ? ' selected' : ''}>${i + 1} cuota${i ? 's' : ''} — hasta ${m.etiqueta}</option>`).join('');
+        box.innerHTML = `
+            <div class="mp-descuento-banner">
+                <div>
+                    <strong>🎉 Pronto pago ${e.anio}: ${e.pct}% de descuento</strong>
+                    <p>${e.leyenda || ''}</p>
+                </div>
+                <span class="mp-badge-descuento">${e.pct}%</span>
+            </div>
+            <div class="mp-cuotas-selector">
+                <div class="mp-cuotas-elegir">
+                    <label>¿Cuántas cuotas ${e.anio} quieres pagar?</label>
+                    <select name="pp_meses" id="mp-pp-meses">${opts}</select>
+                </div>
+                <div class="mp-cuotas-resultado" id="mp-pp-total">${this._ppTotalHtml(libres.length)}</div>
+                <button class="mp-btn-pagar-cuotas mp-btn-pagar-cuotas-online" data-accion="pp-pagar-online"
+                        style="background:#3b82f6;color:#fff;margin-top:.4rem">
+                    <i class="ph ph-credit-card"></i> Pagar en línea — OpenPay
+                </button>
+                <div style="font-size:.72rem;color:var(--color-text-muted,#888);margin-top:.4rem">
+                    El pronto pago se paga en línea. En el Colegio también puedes pagarlo en Caja.
+                </div>
+            </div>`;
+    },
+
+    _ppTotalHtml(n) {
+        const e = this._pp;
+        if (!e) return '';
+        const total = n * e.neto, normal = n * e.bruto;
+        return `<div class="mp-calc-row mp-calc-descuento"><span>${e.pct}% descuento (cuota S/ ${this._fmt(e.neto)} en vez de S/ ${this._fmt(e.bruto)})</span><span>- S/ ${this._fmt(normal - total)}</span></div>
+                <div class="mp-calc-row mp-calc-total"><span>Total a pagar</span><strong>S/ ${this._fmt(total)}</strong></div>`;
+    },
+
+    async _ppPagarOnline() {
+        const sel = document.getElementById('mp-pp-meses');
+        const meses = parseInt((sel && sel.value) || '0', 10);
+        if (!meses) return;
+        try {
+            const r = await fetch('/api/pronto-pago/mi-preparar', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ meses })
+            });
+            const d = await r.json().catch(() => ({}));
+            if (!r.ok || !d.deuda_ids || !d.deuda_ids.length) {
+                if (typeof Toast !== 'undefined') Toast.show((d && d.detail) || 'No se pudo preparar el pronto pago', 'error');
+                return;
+            }
+            this.prefs.quiereConstancia = false;   // el pronto pago va solo (el monto lo fija el servidor)
+            await this._iniciarPagoOpenpay(d.deuda_ids, d.total);
+        } catch (err) {
+            if (typeof Toast !== 'undefined') Toast.show('Error de conexión. Verifica tu internet.', 'error');
+        }
+    },
+
+    // Botón del dock (dashboard): lo decide el servidor (antes 20/10 % fijo por mes en dashboard_colegiado.js).
+    async _ppDock() {
+        const btn = document.getElementById('dock-descuento');
+        const label = document.getElementById('dock-descuento-label');
+        if (!btn || !label) return;
+        try {
+            const r = await fetch('/api/pronto-pago/mi-estado');
+            const e = r.ok ? await r.json() : null;
+            if (e && e.disponible) {
+                label.textContent = e.pct + '% Dto.';
+                btn.dataset.porcentaje = String(e.pct);
+                btn.style.display = '';
+            } else {
+                btn.style.display = 'none';
+            }
+        } catch (err) { btn.style.display = 'none'; }
     },
 
     _renderSelectorCuotas(ci, descPct) {
@@ -541,7 +644,7 @@ window.ModalPagos = {
         if (!ci) return;
         const hoy    = new Date();
         const mes    = hoy.getMonth() + 1;
-        const descPct = mes===1?0.30:mes===2?0.20:mes===3?0.10:0;
+        const descPct = 0;   // tanda 45: sin % fijo (el pronto pago lo calcula el servidor)
         const inicio  = ci.mes_inicio_pago || ((ci.mes_pagado_hasta||0)+1);
         const anio    = ci.anio_pagado_hasta || hoy.getFullYear();
         const resultado = document.getElementById('mp-cuotas-resultado');
@@ -624,7 +727,7 @@ window.ModalPagos = {
         const sel = document.getElementById('mp-n-cuotas');
         const n   = parseInt(sel?.value) || ci.cuotas_pendientes;
         const hoy = new Date(); const mes = hoy.getMonth()+1;
-        const descPct = mes===1?0.30:mes===2?0.20:mes===3?0.10:0;
+        const descPct = 0;   // tanda 45: sin % fijo (el pronto pago lo calcula el servidor)
         const inicio  = ci.mes_inicio_pago||((ci.mes_pagado_hasta||0)+1);
         const fin     = Math.min(inicio+n-1,12);
         const anio    = ci.anio_pagado_hasta||hoy.getFullYear();
@@ -641,7 +744,7 @@ window.ModalPagos = {
         const sel   = document.getElementById('mp-n-cuotas');
         const n     = parseInt(sel?.value) || ci.cuotas_pendientes;
         const hoy   = new Date(); const mes = hoy.getMonth()+1;
-        const descPct = mes===1?0.30:mes===2?0.20:mes===3?0.10:0;
+        const descPct = 0;   // tanda 45: sin % fijo (el pronto pago lo calcula el servidor)
         const inicio  = ci.mes_inicio_pago||((ci.mes_pagado_hasta||0)+1);
         const fin     = Math.min(inicio+n-1,12);
         const anio    = ci.anio_pagado_hasta||hoy.getFullYear();

@@ -75,6 +75,15 @@ def iniciar_scheduler():
             replace_existing=True,
             max_instances=1,
         )
+        # Tanda 45: pronto pago — cada 5 min libera lo preparado en días anteriores y no pagado, y da la habilidad a
+        # quien pagó (Caja u OpenPay). Sin cuotas de pronto pago no hace nada.
+        scheduler.add_job(
+            job_pronto_pago_barrido,
+            trigger=IntervalTrigger(minutes=5),
+            id="pronto_pago_barrido",
+            replace_existing=True,
+            max_instances=1,
+        )
         scheduler.start()
         logger.info("[FOMO] Scheduler iniciado — fomo 1h + resúmenes 1h + asambleas 30min "
                     "+ aportes (cierre 01:30, recálculo 02:00)")
@@ -437,6 +446,20 @@ def job_acuerdo007_barrido():
             logger.error("[Acuerdo 007] barrido con error: %s", r["error"])
     except Exception as e:
         logger.error("[Acuerdo 007] el barrido no pudo correr: %s", e)
+
+
+def job_pronto_pago_barrido():
+    """Tanda 45: libera el pronto pago no pagado de días anteriores y procesa el pagado (habilidad + Auditoría)."""
+    try:
+        from app.services.pronto_pago_service import barrido
+        r = barrido()
+        if r.get("liberadas") or r.get("pagadas"):
+            logger.info("[Pronto pago] barrido: %s liberadas, %s colegiados con pago procesado",
+                        len(r.get("liberadas") or []), len(r.get("pagadas") or []))
+        if r.get("error"):
+            logger.error("[Pronto pago] barrido con error: %s", r["error"])
+    except Exception as e:
+        logger.error("[Pronto pago] el barrido no pudo correr: %s", e)
 
 
 def job_propuestas_fracc_barrido():

@@ -348,6 +348,9 @@ from app.services import aportes_marca_service as _aportes_marca  # noqa: F401,E
 from app.routers.conciliacion_deuda import router as conciliacion_deuda_router, page_router as conciliacion_deuda_page_router
 app.include_router(conciliacion_deuda_router)
 app.include_router(conciliacion_deuda_page_router)
+# Tanda 45: campaña de pronto pago (Caja y Portal/OpenPay). Apagada hasta encenderla en Parámetros.
+from app.routers.pronto_pago import router as pronto_pago_router
+app.include_router(pronto_pago_router)
 
 app.include_router(legal_router)
 

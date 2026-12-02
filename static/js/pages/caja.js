@@ -960,6 +960,8 @@ async function cargarDeudas(id) {
     } catch (e) { toast('Error', 'err'); }
     // Fase 3: aviso de pago externo. Va APARTE del cobro: si falla, el cobro sigue.
     cargarAvisosExternos(id);
+    // Tanda 45: pronto pago (aparte: si falla, el cobro sigue).
+    cargarProntoPago(id);
 }
 
 // Fase 3 — cruce de pagos externos (solicitud pendiente / pago registrado).
@@ -983,11 +985,11 @@ function renderDeudas() {
     const p = document.getElementById('panelDeudas');
     document.getElementById('cntDeudas').textContent = deudasDisp.length;
     if (!deudasDisp.length) {
-        p.innerHTML = '<div class="empty"><div class="empty-icon">✅</div><div class="empty-title">Sin deudas pendientes</div></div>';
+        p.innerHTML = ppBannerHtml() + '<div class="empty"><div class="empty-icon">✅</div><div class="empty-title">Sin deudas pendientes</div></div>';
         return;
     }
     const sel = carrito.filter(i => i.tipo === 'deuda').map(i => i.deuda_id);
-    p.innerHTML = `<div class="section-box red"><div class="sec-title red">📋 Deudas pendientes</div>
+    p.innerHTML = ppBannerHtml() + `<div class="section-box red"><div class="sec-title red">📋 Deudas pendientes</div>
         <button class="btn-sel-all" onclick="selTodas()">Seleccionar todas (${deudasDisp.length})</button>
         ${deudasDisp.map(d => `<div class="deuda-row ${sel.includes(d.id) ? 'selected' : ''}" onclick="togDeuda(${d.id})">
             <div class="d-check">${sel.includes(d.id) ? '✓' : ''}</div>
@@ -1010,6 +1012,71 @@ function selTodas() {
     carrito = carrito.filter(i => i.tipo !== 'deuda');
     deudasDisp.forEach(d => carrito.push({ tipo: 'deuda', deuda_id: d.id, descripcion: `${d.concepto} ${d.periodo || ''}`.trim(), monto: d.saldo, saldo: d.saldo }));
     renderDeudas(); renderCarrito();
+}
+
+
+/* ══════════════════════════════════════════════════
+   TANDA 45 — PRONTO PAGO (campaña con parámetros; reemplaza el aviso fijo de «Campaña Febrero/Marzo»)
+   Las cuotas se preparan al precio neto en el servidor y se cobran como deudas normales.
+   Su monto NO se edita en el carrito (traba SOLO de pantalla: el servidor de Caja no se toca).
+   ══════════════════════════════════════════════════ */
+let _pp = null;              // estado del pronto pago del colegiado en pantalla
+let _ppIds = new Set();      // cuotas preparadas (monto fijo en el carrito)
+let _ppCol = null;           // colegiado al que corresponde _pp
+
+async function cargarProntoPago(id) {
+    try {
+        const r = await fetch(`/api/pronto-pago/estado/${id}`);
+        const e = r.ok ? await r.json() : null;
+        if (!colActual || colActual.id !== id) return;
+        _pp = e; _ppCol = id;
+        _ppIds = new Set((e && e.preparadas_ids) || []);
+    } catch (err) { _pp = null; }
+    renderDeudas(); renderCarrito();
+}
+
+function ppBannerHtml() {
+    const e = _pp;
+    if (!e || !e.disponible || !colActual || _ppCol !== colActual.id) return '';
+    const n = e.elegibles || 0;
+    const libres = (e.meses || []).filter(m => ['por_crear', 'pendiente', 'preparada'].includes(m.estado));
+    const opts = libres.map((m, i) => `<option value="${i + 1}"${i + 1 === n ? ' selected' : ''}>${i + 1} cuota${i ? 's' : ''} — hasta ${m.etiqueta} · S/ ${((i + 1) * e.neto).toFixed(2)}</option>`).join('');
+    return `<div class="section-box" id="ppBox" style="border:1px solid rgba(245,158,11,.35);background:rgba(245,158,11,.07);margin-bottom:10px">
+        <div style="font-size:12px;font-weight:700;color:#f59e0b">🎯 Pronto pago ${e.anio} — ${e.pct}% de descuento</div>
+        <div style="font-size:11px;color:#94a3b8;margin:3px 0 8px">${e.leyenda || ''}</div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <select id="ppMeses" style="flex:1;min-width:180px;padding:5px;background:#1e293b;border:1px solid #334155;border-radius:4px;color:#e2e8f0;font-size:12px">${opts}</select>
+            <button class="btn-sel-all" id="ppBtn" onclick="ppPreparar()" style="margin:0">Agregar al cobro</button>
+        </div>
+    </div>`;
+}
+
+async function ppPreparar() {
+    if (!colActual || !_pp || !_pp.disponible || _ppCol !== colActual.id) return;
+    const id = colActual.id;
+    const meses = parseInt((document.getElementById('ppMeses') || {}).value || '0', 10);
+    const btn = document.getElementById('ppBtn');
+    if (btn) btn.disabled = true;
+    try {
+        const r = await fetch('/api/pronto-pago/preparar', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ colegiado_id: id, meses })
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) { toast((d && d.detail) || 'No se pudo preparar el pronto pago', 'err'); if (btn) btn.disabled = false; return; }
+        const tocadas = new Set([...(d.deuda_ids || []), ...((d.liberadas || []).map(x => x.deuda_id))]);
+        carrito = carrito.filter(x => !(x.tipo === 'deuda' && (tocadas.has(x.deuda_id) || _ppIds.has(x.deuda_id))));
+        await cargarDeudas(id);
+        if (!colActual || colActual.id !== id) return;
+        _ppIds = new Set(d.deuda_ids || []);
+        (d.deuda_ids || []).forEach(did => {
+            const x = deudasDisp.find(z => z.id === did);
+            if (x && !carrito.some(c => c.tipo === 'deuda' && c.deuda_id === did))
+                carrito.push({ tipo: 'deuda', deuda_id: x.id, descripcion: `${x.concepto} ${x.periodo || ''}`.trim(), monto: x.saldo, saldo: x.saldo, pronto: true });
+        });
+        renderDeudas(); renderCarrito();
+        toast(d.mensaje || 'Pronto pago listo', 'ok');
+    } catch (err) { toast('Error de conexión', 'err'); if (btn) btn.disabled = false; }
 }
 
 
@@ -1092,6 +1159,14 @@ function renderCarrito() {
         return;
     }
     document.getElementById('cartBody').innerHTML = carrito.map((x, i) => {
+        if (x.tipo === 'deuda' && _ppIds.has(x.deuda_id)) {
+            // Tanda 45: cuota de pronto pago — monto fijo (traba solo de pantalla).
+            return `<div class="cart-item">
+                <div class="ci-info"><div class="ci-name">${x.descripcion}</div><div class="ci-type" style="color:#f59e0b">Pronto pago · monto fijo</div></div>
+                <div class="ci-amt">S/ ${parseFloat(x.monto).toFixed(2)}</div>
+                <button class="ci-rm" onclick="rmItem(${i})">✕</button>
+            </div>`;
+        }
         if (x.tipo === 'deuda') {
             // zClaude-96: pago parcial — input editable + saldo total como referencia.
             const saldo = parseFloat(x.saldo || x.monto).toFixed(2);
@@ -1125,6 +1200,7 @@ function renderCarrito() {
 function setMontoDeuda(i, valStr) {
     const item = carrito[i];
     if (!item || item.tipo !== 'deuda') return;
+    if (_ppIds.has(item.deuda_id)) return;   // tanda 45: pronto pago, monto fijo
     let val = parseFloat(valStr);
     if (isNaN(val) || val < 0) val = 0;
     const max = parseFloat(item.saldo || item.monto);
@@ -2518,7 +2594,8 @@ function renderSituacion(data) {
     // Quitar panel anterior si existe
     limpiarSituacion();
 
-    const { deudas, total, califica_fraccionamiento, plan_activo, campana } = data;
+    const { deudas, total, califica_fraccionamiento, plan_activo } = data;
+    const campana = null;   // tanda 45: el aviso fijo de finanzas.py se retira; el pronto pago va en el panel de deudas
 
     // Agrupar por año
     const grupos = {};
@@ -2865,7 +2942,8 @@ function cerrarModalInhabil() {
 
 /* ── TEMPLATE PRINCIPAL ──────────────────────────────────────────── */
 function _renderModal(data) {
-    const { colegiado: col, deudas, total, califica_fraccionamiento, plan_activo, campana } = data;
+    const { colegiado: col, deudas, total, califica_fraccionamiento, plan_activo } = data;
+    const campana = null;   // tanda 45: el aviso fijo de finanzas.py se retira
 
     // Pisos vigentes (tabla) para los textos informativos de este modal. Fallback a literales.
     // Solo DISPLAY — el bloqueo real de creación vive en _recalcFraccSel (selector de deudas).
