@@ -19,6 +19,7 @@ from app.database import get_db
 from app.models import Member, Organization, ConceptoCobro
 from app.routers.dashboard import get_current_member
 from app.utils.templates import templates
+from app.services import auditoria_catalogo as _aud46   # tanda 46: Auditoría con antes y después
 
 logger = logging.getLogger(__name__)
 
@@ -321,6 +322,9 @@ async def crear_concepto(
         created_by               = actor_id,
     )
     db.add(c)
+    db.flush()
+    _aud46.registrar(db, accion="catalogo_concepto_creado", concepto=c, member=member, origen="catalogo",
+                     cambios={k: {"antes": None, "despues": v} for k, v in _aud46.foto(c).items() if v is not None}, request=request)
     db.commit()
     db.refresh(c)
     return {"ok": True, "item": _concepto_dict(c)}
@@ -351,9 +355,14 @@ async def editar_concepto(
     # No permitir cambiar el codigo (es identificador inmutable de negocio)
     data.pop("codigo", None)
 
+    _antes46 = _aud46.foto(c)
     for k, v in data.items():
         setattr(c, k, v)
 
+    _cambios46 = _aud46.diferencias(_antes46, _aud46.foto(c))
+    if _cambios46:
+        _aud46.registrar(db, accion="catalogo_concepto_editado", concepto=c, member=member, origen="catalogo",
+                         cambios=_cambios46, request=request)
     db.commit()
     db.refresh(c)
     return {"ok": True, "item": _concepto_dict(c)}
@@ -378,7 +387,11 @@ async def toggle_concepto(
     )
     if not c:
         raise HTTPException(404, "Concepto no encontrado")
+    _antes46 = bool(c.activo)
     c.activo = not bool(c.activo)
+    _aud46.registrar(db, accion="catalogo_concepto_activado" if c.activo else "catalogo_concepto_desactivado",
+                     concepto=c, member=member, origen="catalogo",
+                     cambios={"activo": {"antes": _antes46, "despues": bool(c.activo)}}, request=request)
     db.commit()
     return {"ok": True, "activo": bool(c.activo)}
 
@@ -402,6 +415,10 @@ async def desactivar_concepto(
     )
     if not c:
         raise HTTPException(404, "Concepto no encontrado")
+    _foto46 = _aud46.foto(c)
     c.activo = False
+    if _foto46.get("activo"):
+        _aud46.registrar(db, accion="catalogo_concepto_eliminado", concepto=c, member=member, origen="catalogo",
+                         cambios={"activo": {"antes": True, "despues": False}}, foto_antes=_foto46, request=request)
     db.commit()
     return {"ok": True, "mensaje": "Concepto desactivado"}

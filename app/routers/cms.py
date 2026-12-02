@@ -22,6 +22,7 @@ from app.models import (
 )
 from app.routers.dashboard import get_current_member
 from app.utils.templates import templates
+from app.services import auditoria_catalogo as _aud46   # tanda 46: Auditoría con antes y después
 
 logger = logging.getLogger(__name__)
 
@@ -1151,6 +1152,9 @@ async def crear_producto(
         created_by               = actor_id,
     )
     db.add(p)
+    db.flush()
+    _aud46.registrar(db, accion="tienda_producto_creado", concepto=p, member=member, origen="editor_web",
+                     cambios={k: {"antes": None, "despues": v} for k, v in _aud46.foto(p).items() if v is not None}, request=request)
     db.commit()
     db.refresh(p)
     return {"ok": True, "item": _producto_tienda_dict(p)}
@@ -1177,6 +1181,7 @@ async def editar_producto(
     if not p:
         raise HTTPException(404, "Producto no encontrado")
 
+    _antes46 = _aud46.foto(p)
     if "nombre" in body or "name" in body:
         v = (body.get("nombre") or body.get("name") or "").strip()
         if v: p.nombre = v[:150]
@@ -1197,6 +1202,10 @@ async def editar_producto(
         try: p.orden = int(body.get("orden") or 0)
         except (TypeError, ValueError): pass
 
+    _cambios46 = _aud46.diferencias(_antes46, _aud46.foto(p))
+    if _cambios46:
+        _aud46.registrar(db, accion="tienda_producto_editado", concepto=p, member=member, origen="editor_web",
+                         cambios=_cambios46, request=request)
     db.commit()
     db.refresh(p)
     return {"ok": True, "item": _producto_tienda_dict(p)}
@@ -1222,7 +1231,11 @@ async def desactivar_producto(
     )
     if not p:
         raise HTTPException(404, "Producto no encontrado")
+    _foto46 = _aud46.foto(p)
     p.activo = False
+    if _foto46.get("activo"):
+        _aud46.registrar(db, accion="tienda_producto_eliminado", concepto=p, member=member, origen="editor_web",
+                         cambios={"activo": {"antes": True, "despues": False}}, foto_antes=_foto46, request=request)
     db.commit()
     return {"ok": True, "mensaje": "Producto desactivado"}
 
