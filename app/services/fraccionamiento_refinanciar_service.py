@@ -235,9 +235,28 @@ def perdida_por_acta(db: Session, fracc_id: int) -> bool:
         return False
 
 
+def confirmada_por_acta(db: Session, fracc) -> bool:
+    """Tanda 44: ¿hay un acta de conciliación CONFIRMATORIA («Deuda confirmada sin cambios») EJECUTADA del colegiado,
+    posterior a la creación del plan y que confirmó el saldo de ESTE plan? Entonces su saldo ya está verificado
+    (reemplaza el aviso de saldo incierto del plan migrado). Solo lectura; nunca lanza."""
+    try:
+        return db.execute(text("""
+            SELECT 1 FROM actas_conciliacion
+            WHERE colegiado_id = :c AND estado = 'ejecutada' AND sentido = 'confirma'
+              AND cerrada_at >= :desde
+              AND detalle_ejecutado @> CAST(:linea AS jsonb)
+            LIMIT 1"""), {"c": fracc.colegiado_id, "desde": fracc.created_at,
+                          "linea": '[{"tipo": "plan_fraccionamiento", "fraccionamiento_id": %d}]' % int(fracc.id)}).first() is not None
+    except Exception as e:
+        logger.warning("[refinanciar] no se pudo leer el acta confirmatoria del plan %s: %s", getattr(fracc, "id", "?"), e)
+        return False
+
+
 def apto_para_refinanciar(db: Session, fracc) -> bool:
-    """Puerta de «conciliar antes de refinanciar»: plan SANO, o PERDIDO con su pérdida declarada por acta (tanda 41)."""
-    return _es_sano(fracc) or ((fracc.estado or "") == "perdido" and perdida_por_acta(db, fracc.id))
+    """Puerta de «conciliar antes de refinanciar»: plan SANO, o PERDIDO con su pérdida declarada por acta (tanda 41), o
+    con su saldo confirmado por un acta confirmatoria posterior al plan (tanda 44)."""
+    return (_es_sano(fracc) or ((fracc.estado or "") == "perdido" and perdida_por_acta(db, fracc.id))
+            or confirmada_por_acta(db, fracc))
 
 
 def nota_migracion(db: Session, colegiado_id: int) -> dict:

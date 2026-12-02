@@ -78,7 +78,9 @@
       ".cdx-suma{padding:8px 12px;font-size:12px;color:#c9cbd3;border-top:1px solid rgba(255,255,255,.06)}" +
       ".cdx-pv td{color:#6b6d77}" +
       ".cdx-cond{padding:10px 12px;font-size:12.5px;line-height:1.6;border-top:1px solid rgba(255,255,255,.06)}" +
-      ".cdx-cond .av{color:#fcd34d}";
+      ".cdx-cond .av{color:#fcd34d}" +
+      ".cdx-conf{margin:4px 0 10px;border:1px solid rgba(34,197,94,.35);border-radius:8px;background:rgba(34,197,94,.06);padding:8px 12px}" +
+      ".cdx-conf .cdx-chk input{accent-color:#22c55e}";
     document.head.appendChild(s);
   }
 
@@ -97,6 +99,9 @@
       '<div class="cdx-dato"><small>Firmas requeridas</small><b id="cdx-firmas">—</b></div>' +
       '</div>' +
       '<div class="cdx-plan" id="cdx-plan"></div>' +
+      // Tanda 44: conciliación confirmatoria (rebaja S/ 0)
+      '<div class="cdx-conf" id="cdx-conf"><label class="cdx-chk" id="cdx-conf-lbl"><input type="checkbox" id="cdx-chk-conf"> ' +
+      '<span>Confirmar la deuda sin cambios</span></label><div class="cdx-nota" id="cdx-conf-nota"></div></div>' +
       '<label class="cdx-lbl" for="cdx-monto">Deuda exigible que debe quedar (S/)</label>' +
       '<input class="cdx-in" id="cdx-monto" type="number" min="0" step="0.01" inputmode="decimal">' +
       '<div class="cdx-regla" id="cdx-regla"></div>' +
@@ -114,6 +119,7 @@
     $("cdx-cerrar").onclick = cerrar;
     $("cdx-ver").onclick = verPrevia;
     $("cdx-crear").onclick = crear;
+    $("cdx-chk-conf").onchange = alCambiarConfirma;          // tanda 44
     $("cdx-monto").oninput = function () { invalidar(); sumaElegidas(); };
     $("cdx-elegir").addEventListener("toggle", function () { invalidar(); sumaElegidas(); });
     d.addEventListener("click", function (e) { if (e.target === d) cerrar(); });
@@ -127,6 +133,62 @@
   }
   function invalidar() { previa = null; $("cdx-crear").disabled = true; $("cdx-prev").style.display = "none"; aviso("", ""); }
   function declara() { var c = $("cdx-chk-perdida"); return !!(c && c.checked); }
+
+  // ── Tanda 44: «Confirmar la deuda sin cambios» ───────────────────────────
+  function confirma() { var c = $("cdx-chk-conf"); return !!(c && c.checked && !c.disabled); }
+  function pintarConfirma() {
+    var c = $("cdx-chk-conf"), lbl = $("cdx-conf-lbl"), nota = $("cdx-conf-nota");
+    var disp = !!(cfg && cfg.confirmatoria_disponible);
+    var ley = (cfg && cfg.leyenda_confirmatoria) || "Deuda confirmada sin cambios";
+    c.checked = false; c.disabled = !disp;
+    lbl.className = "cdx-chk" + (disp ? "" : " off");
+    nota.innerHTML = disp
+      ? "Si la deuda exigible ya es la correcta: el acta no toca ninguna deuda y queda la leyenda «" + esc(ley) +
+        "». Exige " + ((cfg && cfg.firmas_confirmatoria) || 2) + " firmas de personas y roles distintos."
+      : "<span style='color:#fca5a5'>No disponible: " + esc((cfg && cfg.confirmatoria_motivo) || "—") + "</span>";
+    $("cdx-monto").disabled = false;
+  }
+  function alCambiarConfirma() {
+    invalidar();
+    var on = confirma();
+    var m = $("cdx-monto");
+    if (on) { m.value = base ? base.deuda_total : ""; m.disabled = true; $("cdx-elegir").open = false; }
+    else { m.disabled = false; }
+    $("cdx-elegir").style.display = (on || declara()) ? "none" : "";
+    var cp = $("cdx-chk-perdida");
+    if (cp) { if (on) cp.checked = false; cp.disabled = on || !(plan && plan.puede_declarar); }
+    $("cdx-ver").disabled = on ? false : !!(plan && !declara());
+    $("cdx-firmas").textContent = on ? ((cfg && cfg.firmas_confirmatoria) || 2) : (cfg ? cfg.firmas_requeridas : "—");
+    $("cdx-regla").textContent = on
+      ? ((cfg && cfg.leyenda_confirmatoria) || "Deuda confirmada sin cambios") + ": el acta no toca ninguna deuda; deja constancia firmada de que la deuda exigible es la correcta."
+      : ((base && base.regla) || "");
+  }
+  function verPreviaConfirma() {
+    aviso("", "");
+    pedir(API + "/preview", { method: "POST", headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ colegiado_id: col.id, confirmatoria: true }) })
+      .then(function (res) {
+        if (!res.ok) { invalidar(); aviso("err", res.j.detail || "No se pudo calcular la vista previa."); return; }
+        previa = res.j; previa._lineas = null;
+        if (!previa.confirmatoria_disponible) { invalidar(); aviso("err", previa.confirmatoria_motivo || "No disponible."); return; }
+        var filas = (previa.deudas || []).map(function (d) {
+          return "<tr><td>" + esc(d.concepto || "") + (d.periodo ? ' <span style="color:#8b8d97">' + esc(d.periodo) + "</span>" : "") + "</td>" +
+            "<td>Sin cambios</td><td style='color:#86efac;font-size:11.5px'>" + esc(d.por_que || "") + "</td>" +
+            "<td class='cdx-num'>" + soles(d.saldo_antes) + "</td><td class='cdx-num'>" + soles(d.saldo_despues) + "</td></tr>";
+        }).join("");
+        $("cdx-prev").innerHTML =
+          "<div class='cdx-regla' style='margin:0;border-radius:0;border-width:0 0 1px 0;color:#86efac'>" + esc(previa.leyenda || "") + "</div>" +
+          "<table><thead><tr><th>Deuda</th><th>Qué pasa</th><th>Por qué</th><th class='cdx-num'>Saldo hoy</th><th class='cdx-num'>Queda</th></tr></thead><tbody>" +
+          (filas || "<tr><td colspan='5' style='color:#8b8d97'>Sin deudas exigibles: se confirma deuda S/ 0.00.</td></tr>") + "</tbody></table>" +
+          "<div class='cdx-res'>Deuda exigible: <b>" + soles(previa.deuda_actual) + "</b> → <b>" + soles(previa.deuda_despues) + "</b> (sin cambios)" +
+          (Number(previa.por_vencer) > 0 ? " · <span style='color:#fcd34d'>Por vencer " + soles(previa.por_vencer) + " aparte</span>" : "") +
+          "<br><span style='color:#8b8d97'>No se toca ninguna deuda, pago ni comprobante. El acta se ejecuta cuando firmen " +
+          previa.firmas_requeridas + " personas de roles distintos; tu firma es la primera. Si alguna de estas deudas cambia antes, el acta no se ejecuta.</span></div>" +
+          "<div class='cdx-cond'><b>Condición:</b> " + esc(cond(previa.condicion_despues)) + " (sin cambio)</div>";
+        $("cdx-prev").style.display = "block";
+        $("cdx-crear").disabled = false;
+      });
+  }
 
   // Tanda 31: resumen del plan activo + casilla explícita para declarar su pérdida en la misma acta.
   function pintarPlan(p) {
@@ -246,6 +308,7 @@
     $("cdx-firmas").textContent = cfg ? cfg.firmas_requeridas : "—";
     $("cdx-ver").disabled = false;
     pintarPlan(null);
+    pintarConfirma();                                           // tanda 44
     $("cdx-fondo").style.display = "flex";
     pedir(API + "/deuda/" + c.id).then(function (res) {
       if (!res.ok) { aviso("err", res.j.detail || "No se pudo leer la deuda."); return; }
@@ -262,6 +325,7 @@
   }
 
   function verPrevia() {
+    if (confirma()) { verPreviaConfirma(); return; }          // tanda 44
     var lineasModo = porLineas();
     var monto = parseFloat($("cdx-monto").value);
     var cuerpo = { colegiado_id: col.id, declarar_perdida: declara() };
@@ -329,7 +393,8 @@
       body: JSON.stringify({ colegiado_id: col.id, monto_fijado: previa._lineas ? null : previa.monto_fijado, motivo: motivo,
                              declarar_perdida: !!previa.declara_perdida,
                              fraccionamiento_id: previa.declara_perdida && plan ? plan.fraccionamiento_id : null,
-                             lineas: previa._lineas, huella: previa.huella })
+                             lineas: previa._lineas, huella: previa.huella,
+                             confirmatoria: !!previa.confirmatoria })
     }).then(function (res) {
       if (!res.ok) { btn.disabled = false; aviso("err", res.j.detail || "No se pudo crear el acta."); return; }
       aviso(res.j.estado === "desactualizada" ? "warn" : "ok", res.j.mensaje || "Acta creada.");

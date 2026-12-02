@@ -36,7 +36,8 @@
 
   function tarjeta(a) {
     var filas = (a.detalle || []).map(function (d) {
-      var accion = d.accion === "anulada" ? "Se anula" : d.accion === "saldo_reducido" ? "Se reduce el saldo" : "Se crea";
+      var accion = d.accion === "anulada" ? "Se anula" : d.accion === "saldo_reducido" ? "Se reduce el saldo"
+        : d.accion === "confirmada" ? "Sin cambios" : "Se crea";                     // tanda 44
       return "<tr><td>" + esc(d.concepto || "") + (d.periodo ? ' <span style="color:var(--text-sec)">' + esc(d.periodo) + "</span>" : "") +
         "</td><td>" + accion + "</td><td class='n'>" + soles(d.saldo_antes) + "</td><td class='n'>" + soles(d.saldo_despues) + "</td></tr>";
     }).join("");
@@ -52,12 +53,17 @@
       "<div class='montos'>" +
       "<div class='dato'><small>Deuda al proponer</small><b>" + soles(a.deuda_anterior) + "</b></div>" +
       "<div class='dato'><small>Deuda que queda</small><b>" + soles(a.monto_fijado) + "</b></div>" +
-      "<div class='dato'><small>" + (a.sentido === "baja" ? "Baja" : "Sube") + "</small><b>" + soles(Math.abs(a.diferencia)) + "</b></div>" +
+      (a.confirmatoria
+        ? "<div class='dato'><small>Resultado</small><b style='color:#86efac'>" + esc(a.leyenda || "Deuda confirmada sin cambios") + "</b></div>"
+        : "<div class='dato'><small>" + (a.sentido === "baja" ? "Baja" : "Sube") + "</small><b>" + soles(Math.abs(a.diferencia)) + "</b></div>") +
       "<div class='dato'><small>Condición</small><b>" + esc(cond(a.condicion_antes)) + " → " + esc(cond(condFinal)) + "</b></div>" +
       "<div class='dato'><small>Firmas</small><b>" + a.firmas_aprobadas + " de " + a.firmas_requeridas + "</b></div></div>" +
+      (a.confirmatoria ? "<div class='motivo' style='border-left:3px solid #22c55e'><b>" + esc(a.leyenda || "Deuda confirmada sin cambios") +
+        "</b> — el acta no toca ninguna deuda: deja constancia firmada de que la deuda exigible es la correcta.</div>" : "") +
       "<div class='motivo'>" + esc(a.motivo) + "</div>" +
       planPerdida(a) +
-      "<details><summary>" + (a.estado === "ejecutada" ? "Deudas tocadas" : "Deudas que se tocarían") + " (" + (a.detalle || []).length + ")</summary>" +
+      "<details><summary>" + (a.confirmatoria ? "Deudas confirmadas" : a.estado === "ejecutada" ? "Deudas tocadas" : "Deudas que se tocarían") +
+      " (" + (a.detalle || []).length + ")</summary>" +
       "<div class='tabla'><table><thead><tr><th>Deuda</th><th>Qué pasa</th><th class='n'>Saldo antes</th><th class='n'>Queda</th></tr></thead><tbody>" +
       (filas || "<tr><td colspan='4' style='color:var(--text-sec)'>Sin detalle.</td></tr>") + "</tbody></table></div></details>" +
       "<div class='firmas'>" + firmas + "</div>";

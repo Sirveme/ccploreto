@@ -58,6 +58,7 @@ class PreviewIn(BaseModel):
     monto_fijado: Optional[float] = None        # en «Elegir líneas» solo guía: el monto resulta de las líneas
     declarar_perdida: bool = False
     lineas: Optional[List[LineaIn]] = None
+    confirmatoria: bool = False                 # tanda 44: «Confirmar la deuda sin cambios»
 
 
 class CrearActaIn(BaseModel):
@@ -69,6 +70,7 @@ class CrearActaIn(BaseModel):
     fraccionamiento_id: Optional[int] = None    # eco del plan de la vista previa (confirmación explícita)
     lineas: Optional[List[LineaIn]] = None      # tanda 36: líneas elegidas
     huella: Optional[list] = None               # tanda 36: huella de la vista previa (si cambió, 409)
+    confirmatoria: bool = False                 # tanda 44: «Confirmar la deuda sin cambios» (rebaja S/ 0)
 
 
 def _elegidas(lineas):
@@ -86,7 +88,8 @@ def config(member: Member = Depends(sesion_api), db: Session = Depends(get_db)):
     cfg = svc.get_config(db, _org(member))
     puedo = _es_firmante(db, member)
     return {**cfg, "puedo_firmar": puedo, "mi_rol": member.role,
-            "pendientes_mi_firma": svc.contar_pendientes_mi_firma(db, member) if puedo else 0}
+            "pendientes_mi_firma": svc.contar_pendientes_mi_firma(db, member) if puedo else 0,
+            **(svc.config_confirmatoria(db, cfg) if puedo else {})}          # tanda 44
 
 
 @router.get("/actas/{acta_id}/pdf")
@@ -103,8 +106,11 @@ def pdf_acta(acta_id: int, member: Member = Depends(firmante), db: Session = Dep
 
 @router.post("/preview")
 def preview_lineas(datos: PreviewIn, member: Member = Depends(firmante), db: Session = Depends(get_db)):
-    """Tanda 36: vista previa con monto (regla automática) o con las líneas elegidas. No escribe."""
+    """Tanda 36: vista previa con monto (regla automática) o con las líneas elegidas. No escribe.
+    Tanda 44: con confirmatoria, la vista previa de «Deuda confirmada sin cambios»."""
     try:
+        if datos.confirmatoria:
+            return {"ok": True, **svc.get_config(db, _org(member)), **svc.previsualizar_confirmatoria(db, datos.colegiado_id)}
         return {"ok": True, **svc.get_config(db, _org(member)),
                 **svc.previsualizar(db, datos.colegiado_id, datos.monto_fijado, datos.declarar_perdida,
                                     user_id=getattr(member, "user_id", None), elegidas=_elegidas(datos.lineas))}
@@ -147,7 +153,8 @@ def crear(datos: CrearActaIn, member: Member = Depends(firmante), db: Session = 
     try:
         return svc.crear_acta(db, member, datos.colegiado_id, datos.monto_fijado, datos.motivo, datos.documento_url,
                               declarar_perdida=datos.declarar_perdida, fraccionamiento_id=datos.fraccionamiento_id,
-                              elegidas=_elegidas(datos.lineas), huella_previa=datos.huella)
+                              elegidas=_elegidas(datos.lineas), huella_previa=datos.huella,
+                              confirmatoria=datos.confirmatoria)
     except svc.ErrorConciliacion as e:
         raise _http(e)
 

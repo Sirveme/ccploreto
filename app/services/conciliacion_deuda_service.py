@@ -44,6 +44,12 @@ ROLES_POR_DEFECTO = "decano,admin,tesorero"
 FIRMAS_POR_DEFECTO = 2
 TOLERANCIA = 0.005
 MIN_FIRMAS_PERDIDA = 2        # tanda 31: valor POR DEFECTO de conciliacion.firmas_minimas_perdida (editable en Parámetros)
+# Tanda 44 — conciliación CONFIRMATORIA: el acta confirma la deuda exigible tal como está (rebaja S/ 0), con al menos
+# 2 firmas de personas y roles distintos aunque el parámetro general diga 1. No toca ninguna deuda ni la habilidad.
+SENTIDO_CONFIRMA = "confirma"                 # actas_conciliacion.sentido (requiere el SQL de la tanda 44)
+LEYENDA_CONFIRMA = "Deuda confirmada sin cambios"
+MIN_FIRMAS_CONFIRMA = 2
+SQL_T44 = "zClaude-t44-acta-confirmatoria.sql"
 
 # Tanda 36 — conciliación por líneas. Base = deuda EXIGIBLE (la de la franja); las cuotas por vencer nunca se tocan.
 # Regla automática (decisión de Duilio, opción B «antigüedad pura»): de la deuda más antigua a la más reciente;
@@ -532,7 +538,7 @@ def _aplicar_lineas(db: Session, colegiado, lineas: list, etiqueta: str, user_id
 
 def _cambios_lineas(lineas: list) -> dict:
     """Detalle por línea para Auditoría: «concepto (periodo)»: saldo antes → después."""
-    ACC = {"anulada": "anulada", "saldo_reducido": "saldo reducido", "creada": "creada"}
+    ACC = {"anulada": "anulada", "saldo_reducido": "saldo reducido", "creada": "creada", "confirmada": "sin cambios"}
     out = {}
     for i, l in enumerate(lineas or []):
         k = "%s%s" % (l.get("concepto") or "Deuda", (" (%s)" % l["periodo"]) if l.get("periodo") else "")
@@ -730,6 +736,182 @@ def _clave_lineas(lineas: list) -> list:
              _r2(l.get("saldo_antes")), _r2(l.get("saldo_despues"))) for l in lineas or []]
 
 
+# ════════════════════════════════════════════════════════════════════════════
+# Tanda 44 — conciliación confirmatoria
+# ════════════════════════════════════════════════════════════════════════════
+def sql_t44_listo(db: Session) -> bool:
+    """¿La base admite un acta con diferencia 0 (sentido «confirma»)? Sin el SQL de la tanda 44 las restricciones
+    chk_acta_sentido / chk_acta_montos lo impiden: la casilla sale desactivada. Nunca lanza."""
+    try:
+        defs = dict(db.execute(text("""SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint
+                                       WHERE conrelid = 'actas_conciliacion'::regclass
+                                         AND conname IN ('chk_acta_sentido', 'chk_acta_montos')""")).fetchall())
+        return all(SENTIDO_CONFIRMA in defs.get(k, SENTIDO_CONFIRMA) for k in ("chk_acta_sentido", "chk_acta_montos"))
+    except Exception:
+        return False
+
+
+def firmas_para_confirmatoria(cfg: dict) -> int:
+    """Al menos 2 (personas y roles distintos), o el parámetro general si es mayor; tope 3 (restricción de la tabla)."""
+    return min(3, max(MIN_FIRMAS_CONFIRMA, int(cfg.get("firmas_requeridas") or 1)))
+
+
+def config_confirmatoria(db: Session, cfg: dict) -> dict:
+    listo = sql_t44_listo(db)
+    firmas = firmas_para_confirmatoria(cfg)
+    motivo = None
+    if not listo:
+        motivo = "Falta ejecutar el SQL de la tanda 44 (%s)." % SQL_T44
+    elif len(cfg.get("roles_firmantes") or []) < firmas:
+        motivo = "Exige %d firmas de roles distintos y hoy solo firman: %s." % (firmas, ", ".join(cfg.get("roles_firmantes") or []))
+    return {"confirmatoria_disponible": motivo is None, "confirmatoria_motivo": motivo,
+            "firmas_confirmatoria": firmas, "leyenda_confirmatoria": LEYENDA_CONFIRMA}
+
+
+def _foto_confirmatoria(db: Session, det: dict) -> list:
+    """Líneas que el acta confirma: cada deuda exigible con su saldo y, si hay plan activo, el saldo del plan.
+    saldo_antes = saldo_despues (no cambia nada)."""
+    lineas = [{"deuda_id": l["deuda_id"], "concepto": l["concepto"], "periodo": l["periodo"], "tipo": l["tipo"],
+               "saldo_antes": l["saldo"], "saldo_despues": l["saldo"], "accion": "confirmada",
+               "por_que": LEYENDA_CONFIRMA, "modo": "confirmatoria"} for l in lineas_exigibles(db, det)]
+    plan = det.get("plan_activo") or None
+    if plan and plan.get("id"):
+        num = db.execute(text("SELECT numero_solicitud FROM fraccionamientos WHERE id = :f"), {"f": plan["id"]}).scalar()
+        saldo = _r2(plan.get("saldo"))
+        lineas.append({"deuda_id": None, "fraccionamiento_id": plan["id"], "tipo": "plan_fraccionamiento",
+                       "concepto": "Saldo del plan de fraccionamiento %s" % (num or plan["id"]), "periodo": None,
+                       "saldo_antes": saldo, "saldo_despues": saldo, "accion": "confirmada",
+                       "por_que": LEYENDA_CONFIRMA, "modo": "confirmatoria"})
+    return lineas
+
+
+def _foto_cambio(db: Session, colegiado_id: int, lineas: list):
+    """Primera línea confirmada que cambió desde que se propuso el acta (texto) o None. Las deudas NUEVAS (p. ej. la
+    cuota de un mes que recién vence) no la invalidan: el acta confirma la deuda que había al proponerla."""
+    for ln in lineas or []:
+        antes = _r2(ln.get("saldo_antes"))
+        if ln.get("tipo") == "plan_fraccionamiento":
+            f = db.execute(text("SELECT estado, saldo_pendiente FROM fraccionamientos WHERE id = :f"),
+                           {"f": ln.get("fraccionamiento_id")}).fetchone()
+            if f is None or f.estado != "activo" or abs(_r2(f.saldo_pendiente) - antes) > TOLERANCIA:
+                return ("«%s» cambió desde que se propuso el acta: era S/ %.2f y ahora %s."
+                        % (ln.get("concepto"), antes, "el plan ya no está activo" if f is None or f.estado != "activo"
+                           else "es S/ %.2f" % _r2(f.saldo_pendiente)))
+            continue
+        d = db.execute(text("""SELECT balance, status, estado_gestion FROM debts WHERE id = :id AND colegiado_id = :c"""),
+                       {"id": ln.get("deuda_id"), "c": colegiado_id}).fetchone()
+        viva = (d is not None and d.status in ("pending", "partial")
+                and (d.estado_gestion or "vigente") in ("vigente", "en_cobranza"))
+        if not viva or abs(_r2(d.balance) - antes) > TOLERANCIA:
+            return ("La línea «%s» cambió desde que se propuso el acta: su saldo era S/ %.2f y %s."
+                    % (ln.get("concepto") or ln.get("deuda_id"), antes,
+                       "ya no está pendiente" if not viva else "ahora es S/ %.2f" % _r2(d.balance)))
+    return None
+
+
+def previsualizar_confirmatoria(db: Session, colegiado_id: int) -> dict:
+    """Vista previa de la confirmatoria: no cambia nada (ni deudas ni condición). Admite plan activo (no declara pérdida)."""
+    col = _colegiado(db, colegiado_id)
+    det = _detalle_deuda(db, col.id, col.organization_id)
+    cfg = get_config(db, col.organization_id or 1)
+    cc = config_confirmatoria(db, cfg)
+    lineas = _foto_confirmatoria(db, det)
+    return {"colegiado_id": col.id, "nombre": col.apellidos_nombres, "matricula": col.codigo_matricula,
+            "confirmatoria": True, "leyenda": LEYENDA_CONFIRMA, **cc,
+            "deuda_actual": det["total"], "por_vencer": det["por_vencer"], "por_vencer_detalle": por_vencer_detalle(db, det),
+            "deuda_completa": det["total_con_por_vencer"], "condicion_actual": col.condicion,
+            "tiene_plan_activo": bool(det["plan_activo"]), "plan": None, "declara_perdida": False,
+            "deuda_tras_perdida": det["total"], "modo": "confirmatoria", "regla": LEYENDA_CONFIRMA + ": el acta no toca "
+            "ninguna deuda; deja constancia firmada de que la deuda exigible es la correcta.",
+            "monto_fijado": det["total"], "diferencia": 0.0, "sentido": SENTIDO_CONFIRMA,
+            "deudas": lineas, "deuda_despues": det["total"],
+            "condicion_antes": col.condicion, "condicion_despues": col.condicion, "cambia_condicion": False,
+            "motor_antes": None, "motor_despues": None,
+            "explicacion_condicion": {"texto": ["La condición no cambia: el acta no toca ninguna deuda."], "avisos": [],
+                                      "desfasada": False},
+            "firmas_requeridas": cc["firmas_confirmatoria"], "huella": _clave_lineas(lineas)}
+
+
+def _crear_confirmatoria(db: Session, member, cfg: dict, rol: str, colegiado_id: int, monto_fijado, motivo: str,
+                         documento_url=None, huella_previa=None) -> dict:
+    """Crea el acta confirmatoria (cuenta como primera firma; nunca se ejecuta sola: exige al menos 2 firmas)."""
+    cc = config_confirmatoria(db, cfg)
+    if not cc["confirmatoria_disponible"]:
+        raise ErrorConciliacion(cc["confirmatoria_motivo"], 409)
+    firmas = cc["firmas_confirmatoria"]
+    try:
+        col = _colegiado(db, colegiado_id)
+        det = _detalle_deuda(db, col.id, col.organization_id)
+        if monto_fijado is not None and abs(_r2(monto_fijado) - det["total"]) > TOLERANCIA:
+            raise ErrorConciliacion("Con «Confirmar la deuda sin cambios» la deuda que queda es la exigible actual "
+                                    "(S/ %.2f), no S/ %.2f." % (det["total"], _r2(monto_fijado)), 409)
+        if db.execute(text("SELECT 1 FROM actas_conciliacion WHERE colegiado_id=:c AND estado='pendiente'"),
+                      {"c": col.id}).fetchone():
+            raise ErrorConciliacion("Este colegiado ya tiene un acta pendiente de firma.", 409)
+        lineas = _foto_confirmatoria(db, det)
+        if huella_previa is not None and [list(x) for x in _clave_lineas(lineas)] != [list(x) for x in huella_previa]:
+            raise ErrorConciliacion("La deuda cambió desde la vista previa. Vuelva a ver la vista previa antes de crear "
+                                    "el acta.", 409)
+        numero = _siguiente_numero(db, col.organization_id)
+        acta_id = db.execute(text("""
+            INSERT INTO actas_conciliacion
+              (organization_id, colegiado_id, numero, deuda_anterior, monto_fijado, diferencia, sentido,
+               motivo, documento_url, firmas_requeridas, roles_firmantes, detalle_previsto,
+               condicion_antes, condicion_prevista, estado, creado_por)
+            VALUES (:org, :col, :num, :ant, :ant, 0, :sen, :mot, :doc, :fr, :rf, CAST(:det AS jsonb),
+                    :ca, :ca, 'pendiente', :por)
+            RETURNING id"""), {"org": col.organization_id, "col": col.id, "num": numero, "ant": det["total"],
+                               "sen": SENTIDO_CONFIRMA, "mot": motivo, "doc": documento_url, "fr": firmas,
+                               "rf": ",".join(cfg["roles_firmantes"]),
+                               "det": json.dumps(lineas, ensure_ascii=False, default=str),
+                               "ca": col.condicion, "por": member.id}).scalar()
+        db.execute(text("""INSERT INTO acta_firmas (acta_id, member_id, rol, decision, comentario)
+                           VALUES (:a, :m, :r, 'aprobar', 'Crea el acta')"""), {"a": acta_id, "m": member.id, "r": rol})
+        acta = db.execute(text("SELECT * FROM actas_conciliacion WHERE id=:i"), {"i": acta_id}).fetchone()
+        _auditar_acta(db, "conciliacion_acta_creada", acta, actor_user_id=getattr(member, "user_id", None),
+                      motivo=motivo, monto=det["total"],
+                      cambios={"tipo": {"antes": "—", "despues": LEYENDA_CONFIRMA},
+                               "deuda exigible": {"antes": det["total"], "despues": det["total"]},
+                               "firmas_requeridas": {"antes": "—", "despues": firmas}})
+        db.commit()
+        logger.info("[conciliacion] %s (confirmatoria) creada por member %s (%s)", numero, member.id, rol)
+        return {"ok": True, "acta_id": acta_id, "numero": numero, "estado": "pendiente", "confirmatoria": True,
+                "mensaje": "Acta %s creada: %s (S/ %.2f). Firmas: 1 de %d." % (numero, LEYENDA_CONFIRMA, det["total"], firmas)}
+    except Exception:
+        db.rollback()
+        raise
+
+
+def _ejecutar_confirmatoria(db: Session, acta, user_id) -> dict:
+    """Ejecuta un acta confirmatoria firmada (sin commit): no toca ninguna deuda ni la condición. Si alguna línea
+    confirmada cambió desde que se propuso, el acta queda «desactualizada»."""
+    col = _colegiado(db, acta.colegiado_id)
+    det = _detalle_deuda(db, col.id, col.organization_id)
+    lineas = acta.detalle_previsto or []
+    if isinstance(lineas, str):
+        lineas = json.loads(lineas)
+    ahora = datetime.now(TZ_PERU)
+    cambio = _foto_cambio(db, col.id, lineas)
+    if cambio:
+        db.execute(text("""UPDATE actas_conciliacion SET estado='desactualizada', motivo_cierre=:m,
+                           deuda_al_ejecutar=:d, cerrada_at=:a WHERE id=:id"""),
+                   {"m": cambio, "d": det["total"], "a": ahora, "id": acta.id})
+        return {"estado": "desactualizada", "mensaje": cambio + " El acta no se ejecutó; hay que crear una nueva."}
+    db.execute(text("""
+        UPDATE actas_conciliacion SET estado='ejecutada', detalle_ejecutado=CAST(:det AS jsonb), condicion_despues=:cd,
+               deuda_al_ejecutar=:dae, deuda_despues=:dd, cerrada_at=:a
+        WHERE id=:id"""), {"det": json.dumps(lineas, ensure_ascii=False, default=str), "cd": col.condicion,
+                           "dae": det["total"], "dd": float(acta.monto_fijado or 0), "a": ahora, "id": acta.id})
+    _auditar_acta(db, "conciliacion_ejecutada", acta, actor_user_id=user_id, monto=float(acta.monto_fijado or 0),
+                  cambios={"resultado": {"antes": "—", "despues": LEYENDA_CONFIRMA},
+                           "deuda exigible confirmada": {"antes": float(acta.monto_fijado or 0),
+                                                         "despues": float(acta.monto_fijado or 0)},
+                           "condicion": {"antes": col.condicion, "despues": col.condicion}})
+    return {"estado": "ejecutada", "deuda_despues": float(acta.monto_fijado or 0), "condicion_despues": col.condicion,
+            "confirmatoria": True,
+            "mensaje": "Acta %s ejecutada: %s (S/ %.2f)." % (acta.numero, LEYENDA_CONFIRMA, float(acta.monto_fijado or 0))}
+
+
 def previsualizar(db: Session, colegiado_id: int, monto_fijado=None, declarar_perdida: bool = False, user_id=None,
                   elegidas=None) -> dict:
     """Tanda 36: base EXIGIBLE (la de la franja, «por vencer» aparte), líneas con su «por qué» y explicación de la
@@ -796,6 +978,8 @@ def _ejecutar(db: Session, acta, user_id) -> dict:
     """Ejecuta un acta ya firmada. Sin commit. Tanda 36: aplica EXACTAMENTE las líneas firmadas (detalle_previsto); el
     acta se desactualiza solo si cambió alguna de esas líneas (o el plan, si declara la pérdida), no por el total: el
     total exigible también cambia solo con el paso del mes."""
+    if (getattr(acta, "sentido", None) or "") == SENTIDO_CONFIRMA:       # tanda 44
+        return _ejecutar_confirmatoria(db, acta, user_id)
     col = _colegiado(db, acta.colegiado_id)
     det = _detalle_deuda(db, col.id, col.organization_id)
     lineas = acta.detalle_previsto or []
@@ -862,7 +1046,8 @@ def _ejecutar(db: Session, acta, user_id) -> dict:
 
 
 def crear_acta(db: Session, member, colegiado_id: int, monto_fijado, motivo: str, documento_url=None,
-               declarar_perdida: bool = False, fraccionamiento_id=None, elegidas=None, huella_previa=None) -> dict:
+               declarar_perdida: bool = False, fraccionamiento_id=None, elegidas=None, huella_previa=None,
+               confirmatoria: bool = False) -> dict:
     """Crea el acta (cuenta como primera firma). Si basta una firma, se ejecuta de inmediato.
     Tanda 31: con declarar_perdida, el acta declara además la pérdida del plan activo (mínimo 2 firmas).
     Tanda 36: una sola glosa (motivo) por acta; el detalle por línea lo guarda el sistema. Con `elegidas` las líneas
@@ -872,6 +1057,11 @@ def crear_acta(db: Session, member, colegiado_id: int, monto_fijado, motivo: str
     motivo = (motivo or "").strip()
     if len(motivo) < 10:
         raise ErrorConciliacion("El motivo es obligatorio (mínimo 10 caracteres).")
+    if confirmatoria:                                                      # tanda 44
+        if declarar_perdida or elegidas is not None:
+            raise ErrorConciliacion("«Confirmar la deuda sin cambios» no se combina con «Elegir líneas» ni con declarar "
+                                    "la pérdida del plan.")
+        return _crear_confirmatoria(db, member, cfg, rol, colegiado_id, monto_fijado, motivo, documento_url, huella_previa)
     declarar_perdida = bool(declarar_perdida)
     firmas = cfg["firmas_requeridas"]
     if declarar_perdida:
@@ -1022,7 +1212,8 @@ def _fila_acta(a, firmas, member=None) -> dict:
         "condicion_despues": a.condicion_despues,
         "deuda_despues": float(a.deuda_despues) if a.deuda_despues is not None else None,
         "detalle": a.detalle_ejecutado if a.estado == "ejecutada" else a.detalle_previsto,
-        "regla": _regla_de(a.detalle_previsto) if any("modo" in (l or {}) for l in (a.detalle_previsto or [])) else None,   # tanda 36
+        "regla": (_regla_de(a.detalle_previsto) if any("modo" in (l or {}) for l in (a.detalle_previsto or []))
+                  and (a.sentido or "") != SENTIDO_CONFIRMA else None),   # tanda 36 (tanda 44: la confirmatoria no tiene regla)
         "motivo_cierre": a.motivo_cierre,
         # Tanda 31 (columnas opcionales: sin el SQL no existen y el acta es una conciliación normal)
         "declara_perdida": bool(getattr(a, "declara_perdida", False)),
@@ -1034,6 +1225,9 @@ def _fila_acta(a, firmas, member=None) -> dict:
                     "fecha": f["created_at"].astimezone(TZ_PERU).strftime("%d/%m/%Y %H:%M") if f["created_at"] else None}
                    for f in firmas],
         "puedo_firmar": puede,
+        # Tanda 44: acta confirmatoria
+        "confirmatoria": (a.sentido or "") == SENTIDO_CONFIRMA,
+        "leyenda": LEYENDA_CONFIRMA if (a.sentido or "") == SENTIDO_CONFIRMA else None,
     }
 
 
@@ -1118,6 +1312,11 @@ def generar_pdf_acta(db: Session, org_id: int, acta_id: int) -> tuple:
         el.append(Paragraph("RUC: %s" % _esc(cf.ruc), SUB))
     el += [Spacer(1, 5 * mm), Paragraph("ACTA DE CONCILIACIÓN DE DEUDA", TIT),
            Paragraph(_esc(a["numero"]), ParagraphStyle("n", parent=TIT, fontSize=11, textColor=AZUL_MEDIO)), Spacer(1, 5 * mm)]
+    conf = bool(a.get("confirmatoria"))                                      # tanda 44
+    if conf:
+        el += [Paragraph(_esc(LEYENDA_CONFIRMA.upper()), ParagraphStyle("conf", parent=TIT, fontSize=12,
+                                                                         textColor=colors.HexColor("#166534"))),
+               Spacer(1, 4 * mm)]
 
     el.append(caja([
         [P("Colegiado", LBL), P(a["colegiado"], VAL)],
@@ -1144,18 +1343,19 @@ def generar_pdf_acta(db: Session, org_id: int, acta_id: int) -> tuple:
     el.append(caja([
         [P("", BL), P("Antes", BL), P("Después", BL)],
         [P("Deuda total"), P(soles(a["deuda_anterior"]), ITR), P(soles(a["deuda_despues"] if a["deuda_despues"] is not None else a["monto_fijado"]), ITR)],
-        [P("Diferencia (%s)" % sentido), P(""), P(soles(abs(a["diferencia"])), ITR)],
+        ([P("Diferencia"), P(""), P(LEYENDA_CONFIRMA, ITR)] if conf else
+         [P("Diferencia (%s)" % sentido), P(""), P(soles(abs(a["diferencia"])), ITR)]),
         [P("Condición del colegiado"), P(COND.get(a["condicion_antes"], a["condicion_antes"])), P(COND.get(a["condicion_despues"], a["condicion_despues"]))],
     ], [78 * mm, 50 * mm, 50 * mm]))
 
     el.append(Paragraph("Motivo", SEC))
     el.append(caja([[P(a["motivo"])]], [178 * mm], cabecera=False))
 
-    el.append(Paragraph("Deudas tocadas (%d)" % len(a["detalle"] or []), SEC))
-    if a.get("regla"):
+    el.append(Paragraph(("Deudas confirmadas sin cambios (%d)" if conf else "Deudas tocadas (%d)") % len(a["detalle"] or []), SEC))
+    if a.get("regla") and not conf:
         el.append(Paragraph(_esc(a["regla"]), IT))
         el.append(Spacer(1, 2 * mm))
-    ACC = {"anulada": "Anulada", "saldo_reducido": "Saldo reducido", "creada": "Creada"}
+    ACC = {"anulada": "Anulada", "saldo_reducido": "Saldo reducido", "creada": "Creada", "confirmada": "Sin cambios"}
     filas = [[P("Deuda", BL), P("Periodo", BL), P("Qué se hizo", BL), P("Por qué", BL), P("Saldo antes", BLR), P("Saldo después", BLR)]]
     for d in a["detalle"] or []:
         filas.append([P(d.get("concepto")), P(d.get("periodo") or "—"), P(ACC.get(d.get("accion"), d.get("accion"))),
@@ -1172,7 +1372,9 @@ def generar_pdf_acta(db: Session, org_id: int, acta_id: int) -> tuple:
     el.append(caja(filas, [52 * mm, 24 * mm, 22 * mm, 30 * mm, 50 * mm]))
 
     el += [Spacer(1, 7 * mm),
-           Paragraph("Esta acta modifica únicamente deudas. No altera pagos ni comprobantes electrónicos.", PIE),
+           Paragraph(("Esta acta no modifica ninguna deuda: deja constancia firmada de que la deuda exigible es la correcta. "
+                      "No altera pagos ni comprobantes electrónicos.") if conf else
+                     "Esta acta modifica únicamente deudas. No altera pagos ni comprobantes electrónicos.", PIE),
            Paragraph("Documento interno generado por el sistema. No es un comprobante de pago.", PIE)]
 
     def _pie(canvas, doc):
