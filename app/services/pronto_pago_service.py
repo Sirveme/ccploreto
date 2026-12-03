@@ -22,6 +22,16 @@ Qué hace
     puede editar, pero esa traba es SOLO de pantalla (caja.py no se toca).
   · Auditoría (audit_log_finanzas): pronto_pago_preparado, pronto_pago_liberado, pronto_pago_pagado (con la habilidad).
 
+Tanda 48 (regla del Colegio, 2-dic-2026): el descuento es SOLO para quien paga TODO el año de una vez.
+  · Parámetro «exigir_anio_completo» (Sí/No). Si la fila no existe (sin el SQL de la tanda 48) vale Sí.
+  · Con Sí: Caja y el Portal ofrecen UN paquete con todas las cuotas del año que le faltan al colegiado (hasta 12; las que
+    ya pagó a precio normal quedan como están y no se devuelve nada). preparar() rechaza cualquier selección menor.
+    Si alguna cuota del año tiene pago parcial, está en un plan o tiene un pago en curso, el paquete no se ofrece (no se
+    podría pagar «todo» de una vez) y se dice por qué.
+    Las cuotas del paquete llevan la misma marca «paquete»; el barrido registra en Auditoría si el paquete se pagó
+    completo o no (el cobro en sí lo hacen caja.py y openpay.py, que esta tanda no toca).
+  · Con No: igual que la tanda 45 (se eligen N cuotas).
+
 Marca en la deuda: una línea «[PRONTO_PAGO]{json}» en debts.notes (pct, bruto, neto, preparado, canal, por, creada, …).
 """
 from __future__ import annotations
@@ -118,8 +128,10 @@ def configuracion(db: Session, org_id: int = 1, hoy: date = None) -> dict:
     except (TypeError, ValueError):
         anio = None
         errores.append("El año de las cuotas debe ser un número")
+    exigir = sec.get("exigir_anio_completo")          # tanda 48: sin la fila (sin su SQL) vale Sí
+    exigir = True if exigir is None else bool(exigir)
     cfg = {"sql_listo": bool(sec), "activa": bool(sec.get("activa")), "anio": anio, "desde": desde, "hasta": hasta,
-           "tramos": tramos, "errores": errores, "pct": 0.0, "motivo": None, "hoy": hoy}
+           "tramos": tramos, "errores": errores, "pct": 0.0, "motivo": None, "hoy": hoy, "exigir": exigir}
     if not sec:
         cfg["motivo"] = "La campaña de pronto pago no está configurada (falta el SQL de la tanda 45)."
     elif not cfg["activa"]:
@@ -282,7 +294,8 @@ def estado(db: Session, colegiado, org_id: int = None) -> dict:
     cfg = configuracion(db, org_id)
     base = {"disponible": False, "motivo": cfg["motivo"], "pct": cfg["pct"], "anio": cfg["anio"],
             "hasta": cfg["hasta"].isoformat() if cfg["hasta"] else None, "activa": cfg["activa"],
-            "sql_listo": cfg["sql_listo"], "meses": [], "elegibles": 0, "preparadas_ids": []}
+            "sql_listo": cfg["sql_listo"], "meses": [], "elegibles": 0, "preparadas_ids": [], "exigir": cfg["exigir"],
+            "paquete": None}
     if cfg["pct"] <= 0:
         return base
     cond = (colegiado.condicion or "").lower()
@@ -304,8 +317,34 @@ def estado(db: Session, colegiado, org_id: int = None) -> dict:
     if not eleg:
         base["motivo"] = "No quedan cuotas %d por pagar con pronto pago." % cfg["anio"]
         return base
+    if cfg["exigir"]:
+        # Tanda 48: el paquete es TODO lo que falta del año. Si una cuota no se puede incluir, no hay paquete.
+        traba = next((m for m in meses if m["estado"] in TRABAS_PAQUETE), None)
+        if traba:
+            base["motivo"] = TRABAS_PAQUETE[traba["estado"]] % {"mes": traba["etiqueta"], "anio": cfg["anio"]}
+            return base
+        n, neto = len(eleg), _neto(bruto, cfg["pct"])
+        ya = [m for m in meses if m["estado"] == "pagada"]
+        base["paquete"] = {"cuotas": n, "total": round(neto * n, 2), "normal": round(bruto * n, 2),
+                           "descuento": round((bruto - neto) * n, 2), "ya_pagadas": len(ya),
+                           "desde": eleg[0]["etiqueta"], "hasta": eleg[-1]["etiqueta"]}
+        base["leyenda"] = ("Pronto pago %d: %s %% de descuento pagando TODO el año de una vez — %d cuota(s) a S/ %.2f "
+                           "(en vez de S/ %.2f) = S/ %.2f (hasta el %s)") % (
+            cfg["anio"], _fmt_pct(cfg["pct"]), n, neto, bruto, neto * n, cfg["hasta"].strftime("%d/%m/%Y"))
+        if ya:
+            base["leyenda"] += ". Ya pagó %d cuota(s) %d: el paquete cubre solo las que faltan." % (len(ya), cfg["anio"])
     base["disponible"], base["motivo"] = True, None
     return base
+
+
+# Tanda 48: con «exigir el año completo», estas situaciones impiden armar el paquete (se dice por qué).
+TRABAS_PAQUETE = {
+    "parcial": "La cuota de %(mes)s tiene un pago parcial: el pronto pago es por todo %(anio)d de una vez. "
+               "Complete esa cuota a precio normal y vuelva a intentarlo.",
+    "en_plan": "La cuota de %(mes)s está en un plan de fraccionamiento: el pronto pago es por todo %(anio)d de una vez "
+               "y no se puede armar el paquete.",
+    "en_pago": "Hay un pago en curso o en revisión sobre la cuota de %(mes)s: espere a que se confirme o venza.",
+}
 
 
 # ── Preparar (justo antes de cobrar) ────────────────────────────────────────────────────────────────────────────────
@@ -317,13 +356,19 @@ def preparar(db: Session, colegiado, meses: int, *, actor_user_id, actor_rol: st
     est = estado(db, colegiado, org_id)
     if not est["disponible"]:
         raise ValueError(est["motivo"] or "No hay pronto pago disponible.")
+    eleg = [m for m in est["meses"] if m["estado"] in ELEGIBLES]
+    if est.get("exigir") and meses in (None, "", "todo"):
+        meses = len(eleg)                      # tanda 48: el paquete completo
     try:
         meses = int(meses)
     except (TypeError, ValueError):
         raise ValueError("Indica cuántas cuotas quiere pagar.")
     if meses < 1:
         raise ValueError("Indica cuántas cuotas quiere pagar (al menos 1).")
-    eleg = [m for m in est["meses"] if m["estado"] in ELEGIBLES]
+    if est.get("exigir") and meses != len(eleg):
+        raise ValueError(("El pronto pago es SOLO pagando todo %d de una vez: %d cuota(s) por S/ %.2f. "
+                          "No se puede aplicar el descuento a %d cuota(s).") % (
+            est["anio"], len(eleg), est["paquete"]["total"], meses))
     if meses > len(eleg):
         raise ValueError("Solo quedan %d cuota(s) %d por pagar con pronto pago." % (len(eleg), est["anio"]))
     cfg = configuracion(db, org_id)
@@ -332,6 +377,8 @@ def preparar(db: Session, colegiado, meses: int, *, actor_user_id, actor_rol: st
     concepto = _concepto_cuota(db, org_id)
     ahora = datetime.now(TZ_LIMA)
     elegidas, sobrantes = eleg[:meses], eleg[meses:]
+    paquete = ({"paquete": "PP-%d-%s" % (colegiado.id, ahora.strftime("%Y%m%d%H%M%S%f")), "paquete_n": meses}
+               if est.get("exigir") else {})
     ids, detalle = [], []
     for m in elegidas:
         mes = m["mes"]
@@ -345,7 +392,7 @@ def preparar(db: Session, colegiado, meses: int, *, actor_user_id, actor_rol: st
                      due_date=datetime(anio, mes, min(28, ultimo), 23, 59, 59, tzinfo=timezone.utc), origen=ORIGEN,
                      lote_migracion="PRONTO-PAGO-%d" % anio, created_by=actor_user_id)
             d.notes = poner_marca(None, {"pct": pct, "bruto": bruto, "neto": neto, "creada": True,
-                                         "preparado": ahora.isoformat(), "canal": canal, "por": actor_user_id})
+                                         "preparado": ahora.isoformat(), "canal": canal, "por": actor_user_id, **paquete})
             db.add(d)
             db.flush()
             accion = "creada"
@@ -358,8 +405,9 @@ def preparar(db: Session, colegiado, meses: int, *, actor_user_id, actor_rol: st
                 accion = "rebajada"
             else:
                 accion = "reutilizada" if float(marca.get("pct") or 0) == pct else "re-precio"
+            marca.pop("paquete", None), marca.pop("paquete_n", None)
             marca.update({"pct": pct, "bruto": bruto, "neto": neto, "preparado": ahora.isoformat(), "canal": canal,
-                          "por": actor_user_id})
+                          "por": actor_user_id, **paquete})
             d.concept, d.amount, d.balance = leyenda, neto, neto
             d.notes = poner_marca(d.notes, marca)
             d.updated_by = actor_user_id
@@ -375,11 +423,45 @@ def preparar(db: Session, colegiado, meses: int, *, actor_user_id, actor_rol: st
     auditar(db, accion=ACC_PREPARADO, colegiado=colegiado, monto=total, actor_id=actor_user_id, actor_rol=actor_rol,
             detalle={"canal": canal, "anio": anio, "pct": pct, "cuota_normal": bruto, "cuota_neta": neto,
                      "descuento_total": round((bruto - neto) * len(ids), 2), "deudas": detalle, "liberadas": liberadas,
-                     "leyenda": "Pronto pago %d — %s %% de descuento" % (anio, _fmt_pct(pct))})
+                     "exigir_anio_completo": bool(est.get("exigir")), "paquete": paquete.get("paquete"),
+                     "leyenda": "Pronto pago %d — %s %% de descuento%s" % (
+                         anio, _fmt_pct(pct), " (paquete: todo el año)" if paquete else "")})
     return {"ok": True, "deuda_ids": ids, "total": total, "pct": pct, "cuota_normal": bruto, "cuota_neta": neto,
             "anio": anio, "meses": [x["periodo"] for x in detalle], "liberadas": liberadas,
-            "mensaje": "%d cuota(s) %d a S/ %.2f (pronto pago %s %%). Total S/ %.2f." % (
-                len(ids), anio, neto, _fmt_pct(pct), total)}
+            "exigir": bool(est.get("exigir")), "paquete": paquete.get("paquete"),
+            "mensaje": "%s%d cuota(s) %d a S/ %.2f (pronto pago %s %%). Total S/ %.2f." % (
+                "Paquete de todo el año: " if paquete else "", len(ids), anio, neto, _fmt_pct(pct), total)}
+
+
+# ── Tanda 48: ¿el cobro cubre el paquete completo? ──────────────────────────────────────────────────────────────────
+def revisar_cobro(db: Session, deuda_ids, montos: dict = None):
+    """Revisa un cobro (lista de ids de deudas y, opcional, {id: monto aplicado}). Devuelve None si está bien, o el
+    mensaje de rechazo si trae cuotas de un paquete de pronto pago «todo el año» pero no TODAS, o alguna por menos de su
+    precio. Sin efectos. (Lo usa el barrido para la Auditoría; queda listo para que Caja/OpenPay lo llamen si se autoriza.)"""
+    ids = [int(i) for i in (deuda_ids or [])]
+    if not ids:
+        return None
+    filas = db.execute(text("SELECT id, notes, amount, balance, status FROM debts WHERE id = ANY(:i)"), {"i": ids}).fetchall()
+    paquetes = {}
+    for f in filas:
+        mk = leer_marca(f.notes) or {}
+        if mk.get("paquete"):
+            paquetes.setdefault(mk["paquete"], mk.get("paquete_n"))
+            saldo = float(f.balance if f.status == "partial" else f.amount or 0)
+            if montos and f.id in montos and float(montos[f.id]) + 0.01 < saldo:
+                return "El pronto pago es por todo el año: la cuota %d no se puede pagar en parte." % f.id
+    for pq, n in paquetes.items():
+        socios = _cuotas_del_paquete(db, pq)
+        faltan = [s.id for s in socios if s.status in ("pending", "partial") and s.id not in ids]
+        if faltan:
+            return ("El pronto pago es por todo el año: este cobro trae %d de las %d cuotas del paquete. "
+                    "Agregue el paquete completo o quite el pronto pago.") % (len(socios) - len(faltan), len(socios))
+    return None
+
+
+def _cuotas_del_paquete(db: Session, paquete: str):
+    return db.execute(text("SELECT id, status FROM debts WHERE notes LIKE :m ORDER BY periodo"),
+                      {"m": '%"paquete":"' + paquete + '"%'}).fetchall()
 
 
 # ── Liberar lo no pagado ────────────────────────────────────────────────────────────────────────────────────────────
@@ -546,6 +628,15 @@ def procesar_pagados(db: Session) -> list:
             for d, mk in zip(deudas, marcas):
                 mk["hab"], mk["procesada"] = ("aplicada" if hab.get("aplicada") else "sin_cambio"), ahora
                 d.notes = poner_marca(d.notes, mk)
+            # Tanda 48: ¿se pagó el paquete completo? (solo registro; el cobro lo hacen caja.py / openpay.py)
+            control = []
+            for pq in sorted({mk.get("paquete") for mk in marcas if mk.get("paquete")}):
+                socios = _cuotas_del_paquete(db, pq)
+                pagadas = [s.id for s in socios if s.status in PAGADA]
+                control.append({"paquete": pq, "cuotas": len(socios), "pagadas": len(pagadas),
+                                "completo": len(pagadas) == len(socios),
+                                "sin_pagar": [s.id for s in socios if s.status not in PAGADA]})
+            incompleto = [c for c in control if not c["completo"]]
             if col:
                 actor = next((mk.get("por") for mk in marcas if mk.get("por")), None)
                 auditar(db, accion=ACC_PAGADO, colegiado=col, actor_id=actor, actor_nombre="Sistema (barrido automático)",
@@ -555,8 +646,10 @@ def procesar_pagados(db: Session) -> list:
                                             for d, mk in zip(deudas, marcas)],
                                  "descuento_total": round(sum(float(mk.get("bruto") or 0) - float(mk.get("neto") or 0)
                                                               for mk in marcas), 2),
-                                 "pagos": pagos, "habilidad": hab,
-                                 "leyenda": "Pronto pago cobrado — habilidad " + (
+                                 "pagos": pagos, "habilidad": hab, "paquete": control or None,
+                                 "leyenda": ("⚠ PAQUETE INCOMPLETO (%d de %d cuotas) — " % (
+                                     incompleto[0]["pagadas"], incompleto[0]["cuotas"]) if incompleto else "")
+                                 + "Pronto pago cobrado — habilidad " + (
                                      "hasta %s" % hab.get("habilidad_despues") if hab.get("aplicada")
                                      else "sin cambio: %s" % hab.get("motivo"))})
             db.commit()

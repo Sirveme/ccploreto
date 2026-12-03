@@ -999,6 +999,7 @@ function renderDeudas() {
 }
 
 function togDeuda(id) {
+    if (ppEsPaquete(id)) { ppTogPaquete(); return; }   // tanda 48: el paquete va entero
     const i = carrito.findIndex(x => x.tipo === 'deuda' && x.deuda_id === id);
     if (i >= 0) carrito.splice(i, 1);
     else {
@@ -1035,9 +1036,33 @@ async function cargarProntoPago(id) {
     renderDeudas(); renderCarrito();
 }
 
+// Tanda 48: con «exigir el año completo», las cuotas preparadas forman UN paquete (se agregan y quitan juntas).
+function ppEsPaquete(id) { return !!(_pp && _pp.exigir && _ppIds.has(id)); }
+function ppTogPaquete() {
+    const dentro = carrito.some(x => x.tipo === 'deuda' && _ppIds.has(x.deuda_id));
+    carrito = carrito.filter(x => !(x.tipo === 'deuda' && _ppIds.has(x.deuda_id)));
+    if (!dentro) {
+        deudasDisp.filter(z => _ppIds.has(z.id)).forEach(x =>
+            carrito.push({ tipo: 'deuda', deuda_id: x.id, descripcion: `${x.concepto} ${x.periodo || ''}`.trim(), monto: x.saldo, saldo: x.saldo, pronto: true }));
+    }
+    renderDeudas(); renderCarrito();
+}
+
 function ppBannerHtml() {
     const e = _pp;
     if (!e || !e.disponible || !colActual || _ppCol !== colActual.id) return '';
+    if (e.exigir && e.paquete) {
+        // Tanda 48: un único paquete con TODAS las cuotas del año que faltan (sin elegir meses).
+        const q = e.paquete;
+        return `<div class="section-box" id="ppBox" style="border:1px solid rgba(245,158,11,.35);background:rgba(245,158,11,.07);margin-bottom:10px">
+        <div style="font-size:12px;font-weight:700;color:#f59e0b">🎯 Pronto pago ${e.anio} — ${e.pct}% de descuento pagando todo el año</div>
+        <div style="font-size:11px;color:#94a3b8;margin:3px 0 8px">${e.leyenda || ''}</div>
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <div id="ppPaquete" style="flex:1;min-width:180px;font-size:12px;color:#e2e8f0">Paquete: ${q.cuotas} cuota${q.cuotas === 1 ? '' : 's'} (${q.desde}${q.cuotas > 1 ? ' a ' + q.hasta : ''}) · <b>S/ ${q.total.toFixed(2)}</b> <span style="color:#64748b;text-decoration:line-through">S/ ${q.normal.toFixed(2)}</span></div>
+            <button class="btn-sel-all" id="ppBtn" onclick="ppPreparar()" style="margin:0">Agregar el paquete al cobro</button>
+        </div>
+    </div>`;
+    }
     const n = e.elegibles || 0;
     const libres = (e.meses || []).filter(m => ['por_crear', 'pendiente', 'preparada'].includes(m.estado));
     const opts = libres.map((m, i) => `<option value="${i + 1}"${i + 1 === n ? ' selected' : ''}>${i + 1} cuota${i ? 's' : ''} — hasta ${m.etiqueta} · S/ ${((i + 1) * e.neto).toFixed(2)}</option>`).join('');
@@ -1054,7 +1079,8 @@ function ppBannerHtml() {
 async function ppPreparar() {
     if (!colActual || !_pp || !_pp.disponible || _ppCol !== colActual.id) return;
     const id = colActual.id;
-    const meses = parseInt((document.getElementById('ppMeses') || {}).value || '0', 10);
+    const meses = (_pp.exigir && _pp.paquete) ? _pp.paquete.cuotas   // tanda 48: siempre el paquete completo
+        : parseInt((document.getElementById('ppMeses') || {}).value || '0', 10);
     const btn = document.getElementById('ppBtn');
     if (btn) btn.disabled = true;
     try {
@@ -1158,7 +1184,20 @@ function renderCarrito() {
         document.getElementById('cartBody').innerHTML = '<div class="cart-empty"><div class="cart-empty-icon">🛒</div>Selecciona deudas o conceptos<br>para agregar al cobro</div>';
         return;
     }
+    const ppEnCarrito = carrito.filter(x => x.tipo === 'deuda' && ppEsPaquete(x.deuda_id));
+    let ppPintado = false;
     document.getElementById('cartBody').innerHTML = carrito.map((x, i) => {
+        if (x.tipo === 'deuda' && ppEsPaquete(x.deuda_id)) {
+            // Tanda 48: el paquete de todo el año en UNA línea; se quita entero (traba solo de pantalla).
+            if (ppPintado) return '';
+            ppPintado = true;
+            const tot = ppEnCarrito.reduce((s, z) => s + (parseFloat(z.monto) || 0), 0);
+            return `<div class="cart-item">
+                <div class="ci-info"><div class="ci-name">Pronto pago ${_pp.anio} — paquete de ${ppEnCarrito.length} cuota${ppEnCarrito.length === 1 ? '' : 's'}</div><div class="ci-type" style="color:#f59e0b">Todo el año · ${_pp.pct}% de descuento · monto fijo</div></div>
+                <div class="ci-amt">S/ ${tot.toFixed(2)}</div>
+                <button class="ci-rm" onclick="rmItem(${i})">✕</button>
+            </div>`;
+        }
         if (x.tipo === 'deuda' && _ppIds.has(x.deuda_id)) {
             // Tanda 45: cuota de pronto pago — monto fijo (traba solo de pantalla).
             return `<div class="cart-item">
@@ -1215,6 +1254,7 @@ function setMontoDeuda(i, valStr) {
 
 function rmItem(i) {
     const x = carrito[i];
+    if (x && x.tipo === 'deuda' && ppEsPaquete(x.deuda_id)) { ppTogPaquete(); return; }   // tanda 48: sale el paquete entero
     carrito.splice(i, 1);
     if (x.tipo === 'deuda') renderDeudas();
     renderCarrito();

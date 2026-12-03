@@ -7,6 +7,8 @@ app/routers/pronto_pago.py — Tanda 45: campaña de pronto pago (ver app/servic
   Portal (el propio colegiado; se paga solo con OpenPay):
     GET  /api/pronto-pago/mi-estado
     POST /api/pronto-pago/mi-preparar             {meses} → ids para /pagos/openpay/iniciar (flujo de deudas)
+  Tanda 48: con «exigir el año completo» = Sí, «meses» puede omitirse (= el paquete completo); cualquier otro número que no
+  sea el paquete completo → 409.
 """
 from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.orm import Session

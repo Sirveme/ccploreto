@@ -475,6 +475,7 @@ window.ModalPagos = {
         const e = this._pp;
         if (!e || !e.disponible) { box.innerHTML = ''; return; }
         const libres = this._ppLibres();
+        if (e.exigir && e.paquete) { box.innerHTML = this._ppPaqueteHtml(e); return; }   // tanda 48
         const opts = libres.map((m, i) => `<option value="${i + 1}"${i + 1 === libres.length ? ' selected' : ''}>${i + 1} cuota${i ? 's' : ''} — hasta ${m.etiqueta}</option>`).join('');
         box.innerHTML = `
             <div class="mp-descuento-banner">
@@ -500,6 +501,32 @@ window.ModalPagos = {
             </div>`;
     },
 
+    // Tanda 48: «exigir el año completo» — un único paquete con todas las cuotas del año que faltan (sin elegir meses).
+    _ppPaqueteHtml(e) {
+        const q = e.paquete;
+        return `
+            <div class="mp-descuento-banner">
+                <div>
+                    <strong>🎉 Pronto pago ${e.anio}: ${e.pct}% de descuento pagando todo el año</strong>
+                    <p>${e.leyenda || ''}</p>
+                </div>
+                <span class="mp-badge-descuento">${e.pct}%</span>
+            </div>
+            <div class="mp-cuotas-selector" id="mp-pp-paquete">
+                <div class="mp-cuotas-elegir">
+                    <label>Paquete ${e.anio}: ${q.cuotas} cuota${q.cuotas === 1 ? '' : 's'} (${q.desde}${q.cuotas > 1 ? ' a ' + q.hasta : ''})</label>
+                </div>
+                <div class="mp-cuotas-resultado" id="mp-pp-total">${this._ppTotalHtml(q.cuotas)}</div>
+                <button class="mp-btn-pagar-cuotas mp-btn-pagar-cuotas-online" data-accion="pp-pagar-online"
+                        style="background:#3b82f6;color:#fff;margin-top:.4rem">
+                    <i class="ph ph-credit-card"></i> Pagar todo ${e.anio} en línea — OpenPay
+                </button>
+                <div style="font-size:.72rem;color:var(--color-text-muted,#888);margin-top:.4rem">
+                    El descuento es solo pagando todas las cuotas ${e.anio} que faltan, de una vez. En el Colegio también puedes pagarlo en Caja.
+                </div>
+            </div>`;
+    },
+
     _ppTotalHtml(n) {
         const e = this._pp;
         if (!e) return '';
@@ -510,7 +537,9 @@ window.ModalPagos = {
 
     async _ppPagarOnline() {
         const sel = document.getElementById('mp-pp-meses');
-        const meses = parseInt((sel && sel.value) || '0', 10);
+        const e = this._pp || {};
+        const meses = (e.exigir && e.paquete) ? e.paquete.cuotas   // tanda 48: siempre el paquete completo
+            : parseInt((sel && sel.value) || '0', 10);
         if (!meses) return;
         try {
             const r = await fetch('/api/pronto-pago/mi-preparar', {

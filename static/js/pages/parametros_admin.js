@@ -210,6 +210,9 @@
       input = '<input class="px-in" id="' + id + '" type="number" min="0" step="1" value="' + esc(v) + '" data-orig="' + esc(v) +
         '" placeholder="' + esc(TXT_VACIO) + '" style="width:260px;max-width:100%" oninput="pxOnChange(\'' + p.clave + '\')">' +
         ' <button type="button" class="px-btn px-btn-hist" title="Dejar vacío: usa el de Fraccionamiento" onclick="pxVaciar(\'' + p.clave + '\')">Vaciar</button>';
+    } else if (seccionActual === "pronto_pago" && p.clave === "porcentajes") {
+      // Tanda 48: 4 filas (mes y %) que arman por detrás el texto «AAAA-MM:%, …»; el texto queda como respaldo.
+      input = ppTramosHtml(id, p);
     } else if (p.tipo === "texto") {
       // Parámetros de texto (p. ej. el sustento de la condonación).
       input = '<input class="px-in" style="width:320px;max-width:100%" id="' + id + '" type="text" maxlength="100" value="' + esc(p.valor) +
@@ -243,6 +246,96 @@
       '<td class="px-lock"><i class="ph ph-lock-simple"></i> no editable</td>' +
       '<td><button class="px-btn px-btn-hist" onclick="pxHistorial(\'' + esc(p.clave) + '\',\'' + esc(p.etiqueta) + '\')">Historial</button></td>' +
       '</tr>';
+  }
+
+  // ── Tanda 48: Pronto pago — «Descuento por mes de pago» en filas ──
+  var PP_FILAS = 4;
+  function ppParse(txt) {
+    // «2026-12:30, 2027-01:30» → [{mes:"2026-12", pct:"30"}, …] (lo que no calza queda en «malos»)
+    var out = [], malos = [];
+    String(txt || "").replace(/;/g, ",").split(",").forEach(function (t) {
+      t = t.trim(); if (!t) return;
+      var m = /^(\d{4})-(\d{1,2})\s*:\s*(\d+(?:[.,]\d+)?)\s*%?$/.exec(t);
+      if (!m) { malos.push(t); return; }
+      out.push({ mes: m[1] + "-" + ("0" + parseInt(m[2], 10)).slice(-2), pct: m[3].replace(",", ".") });
+    });
+    return { tramos: out, malos: malos };
+  }
+  function ppTramosHtml(id, p) {
+    var r = ppParse(p.valor), filas = "";
+    for (var k = 0; k < PP_FILAS; k++) {
+      var t = r.tramos[k] || { mes: "", pct: "" };
+      filas += '<div class="px-pp-fila" style="display:flex;gap:6px;align-items:center;margin:3px 0">' +
+        '<input type="month" class="px-in px-ppm" id="pp_mes_' + k + '" value="' + esc(t.mes) + '" style="width:150px" oninput="pxOnTramos()" onchange="pxOnTramos()">' +
+        '<input type="number" class="px-in px-ppp" id="pp_pct_' + k + '" min="0" max="99" step="1" value="' + esc(t.pct) + '" style="width:70px" oninput="pxOnTramos()">' +
+        '<span class="px-unit">%</span></div>';
+    }
+    var aviso = (r.tramos.length > PP_FILAS || r.malos.length)
+      ? '<div class="px-desc" id="pp_aviso" style="color:#f59e0b">El texto tiene más de ' + PP_FILAS + ' meses o algo que las filas no pueden mostrar: edítelo en el texto de respaldo.</div>'
+      : '<div class="px-desc" id="pp_aviso"></div>';
+    return '<div id="pp_filas">' + filas + '</div>' + aviso +
+      '<div class="px-desc" style="margin-top:4px">Texto (respaldo): ' +
+      '<input class="px-in" style="width:320px;max-width:100%" id="' + id + '" type="text" maxlength="100" value="' + esc(p.valor) +
+      '" data-orig="' + esc(p.valor) + '" oninput="pxOnTextoTramos()"></div>';
+  }
+  // Filas → texto
+  window.pxOnTramos = function () {
+    var partes = [];
+    for (var k = 0; k < PP_FILAS; k++) {
+      var m = document.getElementById("pp_mes_" + k), q = document.getElementById("pp_pct_" + k);
+      var mv = m ? String(m.value).trim() : "", qv = q ? String(q.value).trim() : "";
+      if (mv || qv) partes.push(mv + ":" + qv);
+    }
+    var el = document.getElementById("in_porcentajes");
+    if (!el) return;
+    el.value = partes.join(", ");
+    var av = document.getElementById("pp_aviso"); if (av) av.textContent = "";
+    window.pxOnChange("porcentajes");
+  };
+  // Texto → filas (si se edita a mano el respaldo)
+  window.pxOnTextoTramos = function () {
+    var el = document.getElementById("in_porcentajes");
+    if (!el) return;
+    var r = ppParse(el.value);
+    for (var k = 0; k < PP_FILAS; k++) {
+      var t = r.tramos[k] || { mes: "", pct: "" };
+      var m = document.getElementById("pp_mes_" + k), q = document.getElementById("pp_pct_" + k);
+      if (m) m.value = t.mes; if (q) q.value = t.pct;
+    }
+    var av = document.getElementById("pp_aviso");
+    if (av) av.textContent = (r.tramos.length > PP_FILAS || r.malos.length)
+      ? "El texto tiene más de " + PP_FILAS + " meses o algo que las filas no pueden mostrar." : "";
+    window.pxOnChange("porcentajes");
+  };
+  // Validación de formato antes de guardar (el servidor también la hace: si está mal, la campaña no se ofrece).
+  function ppFechaValida(v) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(v || "").trim());
+    if (!m) return false;
+    var d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+    return d.getUTCFullYear() === +m[1] && d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === +m[3];
+  }
+  function ppValidar(clave, valor) {
+    if (clave === "fecha_inicio" || clave === "fecha_fin") {
+      return ppFechaValida(valor) ? null : "Escriba la fecha como AAAA-MM-DD (por ejemplo 2027-03-31).";
+    }
+    if (clave !== "porcentajes") return null;
+    var trozos = String(valor || "").split(",").map(function (t) { return t.trim(); }).filter(Boolean);
+    if (!trozos.length) return "Indique al menos un mes con su porcentaje.";
+    var vistos = {};
+    for (var i = 0; i < trozos.length; i++) {
+      var m = /^(\d{4})-(\d{2}):(\d+(?:\.\d+)?)$/.exec(trozos[i]);
+      if (!m) return "«" + trozos[i] + "» no tiene la forma AAAA-MM:% (complete mes y porcentaje en cada fila usada).";
+      var mes = parseInt(m[2], 10), pct = parseFloat(m[3]);
+      if (mes < 1 || mes > 12) return "«" + trozos[i] + "»: el mes debe ser de 01 a 12.";
+      if (!(pct >= 0 && pct < 100)) return "«" + trozos[i] + "»: el porcentaje debe estar entre 0 y 99.";
+      var k = m[1] + "-" + m[2];
+      if (vistos[k]) return "El mes " + k + " está repetido.";
+      vistos[k] = 1;
+    }
+    return null;
+  }
+  function ppNormalizar(valor) {
+    return String(valor || "").split(",").map(function (t) { return t.trim(); }).filter(Boolean).join(", ");
   }
 
   // ── Detectar cambio → habilitar Guardar ──
@@ -292,6 +385,11 @@
     var valor = vacio ? null : esBool ? (el.value === "true") : esTexto ? String(el.value).trim() : parseFloat(el.value);
 
     if (esTexto && !valor) { toast((clave === "roles_firmantes" || clave === "que_se_puede") ? "Marca al menos una opción" : "El texto no puede quedar vacío", false); return; }
+    if (seccionActual === "pronto_pago") {   // tanda 48: formato revisado antes de guardar
+      var errPP = ppValidar(clave, valor);
+      if (errPP) { toast(errPP, false); return; }
+      if (clave === "porcentajes") { valor = ppNormalizar(valor); }
+    }
     if (!vacio && !esBool && !esTexto && isNaN(valor)) { toast("Valor no numérico", false); return; }
 
     pendiente = { seccion: seccionActual, clave: clave, valor: valor, etiqueta: etq, esBool: esBool };
