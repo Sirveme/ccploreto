@@ -32,6 +32,15 @@ Tanda 48 (regla del Colegio, 2-dic-2026): el descuento es SOLO para quien paga T
     completo o no (el cobro en sí lo hacen caja.py y openpay.py, que esta tanda no toca).
   · Con No: igual que la tanda 45 (se eligen N cuotas).
 
+Tanda 49a (decisión de Duilio, 2-dic-2026): las cuotas que el pronto pago CREA nacen con estado_gestion 'pronto_pago'.
+  · El motor de habilidad (y la deuda total de Secretaría, Caja y fichas) solo cuenta 'vigente'/'en_cobranza': mientras el
+    paquete está preparado y sin pagar NO cuenta como deuda, así que una reevaluación (Generador, multas de asamblea,
+    Secretaría, anulación…) no puede dejar inhábil a un colegiado hábil por ese paquete.
+  · Caja (caja.py) y OpenPay (openpay.py) no filtran estado_gestion: se cobran igual.
+  · El barrido las pasa a 'vigente' en cuanto quedan pagadas o con pago parcial (lo que falte sí es deuda). Si se liberan
+    y quedan como cuota normal (el Generador ya hizo ese mes), también vuelven a 'vigente'.
+  · Las cuotas que ya existían y solo se REBAJAN conservan su estado ('vigente'): ya eran deuda antes del pronto pago.
+
 Marca en la deuda: una línea «[PRONTO_PAGO]{json}» en debts.notes (pct, bruto, neto, preparado, canal, por, creada, …).
 """
 from __future__ import annotations
@@ -63,6 +72,7 @@ ROLES_CONSULTA = ("cajero", "admin", "sote", "tesorero", "decano", "secretaria")
 ACC_PREPARADO = "pronto_pago_preparado"
 ACC_LIBERADO = "pronto_pago_liberado"
 ACC_PAGADO = "pronto_pago_pagado"
+ESTADO_PREPARADA = "pronto_pago"     # tanda 49a: estado_gestion de las cuotas creadas mientras no se pagan
 
 
 def hoy_lima() -> date:
@@ -271,7 +281,7 @@ def situacion(db: Session, colegiado, anio: int, concepto) -> list:
             d = ds[0]
             r["deuda_id"], r["saldo"] = d.id, float(d.balance if d.status == "partial" else d.amount or 0)
             marca = leer_marca(d.notes)
-            if getattr(d, "fraccionamiento_id", None) or (d.estado_gestion or "vigente") not in ("vigente", ""):
+            if getattr(d, "fraccionamiento_id", None) or (d.estado_gestion or "vigente") not in ("vigente", "", ESTADO_PREPARADA):
                 r["estado"] = "en_plan"
             elif d.status == "partial":
                 r["estado"] = "parcial"
@@ -388,7 +398,7 @@ def preparar(db: Session, colegiado, meses: int, *, actor_user_id, actor_rol: st
             d = Debt(organization_id=colegiado.organization_id or org_id, colegiado_id=colegiado.id,
                      member_id=colegiado.member_id, concepto_cobro_id=concepto.id, concept=leyenda,
                      periodo=m["periodo"], period_label="%s %d" % (MESES[mes], anio), debt_type="cuota_ordinaria",
-                     amount=neto, balance=neto, status="pending", estado_gestion="vigente", fecha_generacion=ahora.date(),
+                     amount=neto, balance=neto, status="pending", estado_gestion=ESTADO_PREPARADA, fecha_generacion=ahora.date(),
                      due_date=datetime(anio, mes, min(28, ultimo), 23, 59, 59, tzinfo=timezone.utc), origen=ORIGEN,
                      lote_migracion="PRONTO-PAGO-%d" % anio, created_by=actor_user_id)
             d.notes = poner_marca(None, {"pct": pct, "bruto": bruto, "neto": neto, "creada": True,
@@ -499,6 +509,7 @@ def _liberar(db: Session, debt_id: int, motivo: str):
         # conserva como rastro: queda como cuota normal, a precio normal.
         mes, anio = int(str(d.periodo)[5:7]), int(str(d.periodo)[:4])
         d.concept, d.amount, d.balance = "Cuota Ordinaria %s %d" % (MESES[mes], anio), marca.get("bruto"), marca.get("bruto")
+        d.estado_gestion = "vigente"     # tanda 49a: ya es deuda normal
         d.notes = poner_marca(d.notes, None)
         res["accion"] = "convertida_en_cuota_normal"
     else:
@@ -660,13 +671,25 @@ def procesar_pagados(db: Session) -> list:
     return salida
 
 
+def normalizar_estado(db: Session) -> list:
+    """Tanda 49a: las cuotas de pronto pago pagadas (o con pago parcial) dejan el estado 'pronto_pago' y pasan a
+    'vigente', como cualquier cuota. Hace commit. Devuelve los ids."""
+    ids = [r[0] for r in db.execute(text("""UPDATE debts SET estado_gestion = 'vigente', updated_at = NOW()
+        WHERE estado_gestion = :e AND status IN ('paid', 'pagado', 'partial') RETURNING id"""),
+                                    {"e": ESTADO_PREPARADA}).fetchall()]
+    db.commit()
+    if ids:
+        logger.info("[pronto pago] %d cuota(s) pagada(s) pasan de 'pronto_pago' a 'vigente'", len(ids))
+    return ids
+
+
 def barrido(abrir_sesion=None) -> dict:
     """Programador de tareas (cada 5 min): libera lo no pagado de días anteriores y procesa lo pagado."""
     from app.database import SessionLocal
     abrir = abrir_sesion or SessionLocal
     db = abrir()
     try:
-        return {"liberadas": limpiar(db), "pagadas": procesar_pagados(db)}
+        return {"estado_vigente": normalizar_estado(db), "liberadas": limpiar(db), "pagadas": procesar_pagados(db)}
     except Exception as e:
         db.rollback()
         logger.error("[pronto pago] el barrido falló: %s", e)
