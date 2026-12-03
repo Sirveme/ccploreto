@@ -53,7 +53,9 @@
     (secs || []).forEach(function (s) {
       if (!s || !s.seccion) return;
       if (vistos[s.seccion]) return;                        // evita duplicados
-      if (s.seccion !== "fraccionamiento" && s.seccion !== "refinanciamiento" && s.seccion !== "conciliacion") return;
+      // Tanda 47: + pronto_pago (tanda 45), para que el Administrador vea y edite la campaña.
+      if (s.seccion !== "fraccionamiento" && s.seccion !== "refinanciamiento" && s.seccion !== "conciliacion"
+          && s.seccion !== "pronto_pago") return;
       vistos[s.seccion] = 1;
       var o = document.createElement("option");
       o.value = s.seccion; o.textContent = s.etiqueta || s.seccion;
@@ -221,7 +223,8 @@
       input = '<input class="px-in" id="' + id + '" type="number" step="any" value="' + esc(p.valor) +
         '" data-orig="' + esc(p.valor) + '" oninput="pxOnChange(\'' + p.clave + '\')">';
     }
-    var desc = (seccionActual === "refinanciamiento" && p.descripcion) ? '<div class="px-desc">' + esc(p.descripcion) + '</div>' : "";
+    var desc = ((seccionActual === "refinanciamiento" || seccionActual === "pronto_pago") && p.descripcion) ?   // t47: + pronto_pago
+       '<div class="px-desc">' + esc(p.descripcion) + '</div>' : "";
     return '<tr data-clave="' + esc(p.clave) + '" data-tipo="' + p.tipo + '" data-etq="' + esc(p.etiqueta) + '">' +
       '<td>' + esc(p.etiqueta) + desc + '</td>' +
       '<td>' + input + '</td>' +
