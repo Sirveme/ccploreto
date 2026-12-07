@@ -88,6 +88,7 @@
                     <button class="hdr-menu-item" onclick="toggleMenu(); window.BingazoPanel && window.BingazoPanel.mostrarActivacion()">🎯 Activar Bingazo</button>
                     <div class="hdr-menu-sep"></div>
                     <button class="hdr-menu-item" onclick="location.href='/asamblea/mesa'">🗳️ Mesa de asamblea</button>
+                    {% if member_role in ('admin','secretaria','tesorero','decano','sote','cajero') %}<button class="hdr-menu-item" onclick="location.href='/admin/consultas/deudores-concepto'" title="Consulta de solo lectura (tanda 50)">📊 Deudores por concepto</button>{% endif %}
                     {% if member_role == 'tesorero' %}
                     <div class="hdr-menu-sep"></div>
                     <!-- Reportes: solo tesorero (directivo). El cajero NO ve esto (techo cerrado a cajero). -->

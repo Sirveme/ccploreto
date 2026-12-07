@@ -46,6 +46,7 @@ from app.routers.caja import (
 )
 
 from app.routers.reportes import router as reportes_router
+from app.routers.mega_consultas import router as mega_consultas_router   # tanda 50: Mega Módulo de Consultas
 from app.routers.conciliacion import router as conciliacion_router
 from app.routers.finanzas import router as finanzas_router, ws_finanzas
 from app.routers.finanzas import router_views as finanzas_views
@@ -279,6 +280,7 @@ app.include_router(caja_router)
 app.include_router(caja_page_router)
 app.include_router(admin_caja_router)
 app.include_router(reportes_router)
+app.include_router(mega_consultas_router)   # tanda 50 (lectura)
 app.include_router(conciliacion_router)
 app.include_router(finanzas_router)
 app.include_router(finanzas_views) 

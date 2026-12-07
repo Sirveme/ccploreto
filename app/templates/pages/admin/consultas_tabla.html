@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>{{ titulo }} · Consultas · CCPL</title>
+<style>
+  /* Mega Módulo de Consultas (tanda 50) — tabla común estilo Excel sobre tema oscuro. 100% lectura. */
+  :root{
+    --bg:#0f172a; --panel:#1e293b; --panel2:#172033; --border:#334155;
+    --ink:#e2e8f0; --muted:#94a3b8; --faint:#64748b;
+    --accent:#a78bfa; --ok:#4ade80; --warn:#f9c64a; --bad:#f87171; --cyan:#38bdf8;
+    color-scheme:dark;
+  }
+  *{box-sizing:border-box}
+  html{background:var(--bg);width:100%}
+  body{margin:0;width:100%;min-height:100vh;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,Segoe UI,Roboto,sans-serif}
+  .wrap{width:100%;max-width:1320px;margin:0 auto;padding:18px}
+  .top{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+  .volver{color:var(--muted);text-decoration:none;font-size:13px} .volver:hover{color:var(--ink)}
+  h1{font-size:19px;margin:0} .sub{color:var(--muted);font-size:12px;margin:2px 0 14px}
+  .card{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px 16px;margin-bottom:12px}
+  .seclabel{font-size:11.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);margin:0 0 8px}
+
+  /* Criterio aplicado (siempre visible arriba) */
+  .criterio{border-left:3px solid var(--cyan);background:rgba(56,189,248,.07);font-size:12.5px;color:#cbe8f7}
+  .criterio b{color:#fff}
+
+  /* Filtros */
+  .filtros{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end}
+  .f label,.f .lbl{display:block;font-size:11px;color:var(--muted);margin-bottom:3px}
+  select,input[type=text]{background:var(--panel2);border:1px solid var(--border);color:var(--ink);border-radius:8px;padding:7px 9px;font-size:13px;max-width:100%}
+  select.ancho{min-width:340px}
+  input[type=text]{min-width:230px}
+  .multi{display:flex;flex-wrap:wrap;gap:6px}
+  .chk{display:inline-flex;align-items:center;gap:5px;background:var(--panel2);border:1px solid var(--border);border-radius:999px;padding:4px 10px;font-size:12px;cursor:pointer;user-select:none}
+  .chk input{accent-color:var(--accent);margin:0}
+  .chk.on{border-color:var(--accent);box-shadow:0 0 0 1px rgba(167,139,250,.5)}
+  .ayuda{font-size:11px;color:var(--faint);margin-top:3px}
+  button{background:var(--accent);color:#1a1033;border:0;border-radius:8px;padding:8px 16px;font-weight:700;cursor:pointer;font-size:13px}
+  button:hover{filter:brightness(1.08)}
+  button.sec{background:var(--panel2);color:var(--ink);border:1px solid var(--border);font-weight:600}
+  @media(max-width:700px){select.ancho,input[type=text]{min-width:0;width:100%}.f{width:100%}}
+
+  /* Totales */
+  .tot{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+  .tchip{background:var(--panel2);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+  .tchip .l{font-size:11px;color:var(--muted)} .tchip .v{font-size:21px;font-weight:800;margin-top:2px;font-variant-numeric:tabular-nums}
+  .tchip.main{background:#0b1b33;border-color:#1e3a5f} .tchip.main .v{color:#fff}
+  .grp{margin-top:10px}
+  .grp table{min-width:0;width:auto}
+  .nota{font-size:11.5px;color:var(--faint);margin-top:6px}
+
+  /* Tabla — "Excel de la casa" */
+  .tblwrap{overflow:auto;max-width:100%;max-height:70vh;-webkit-overflow-scrolling:touch;border-radius:8px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  #tabla{min-width:880px}
+  th,td{text-align:left;padding:6px 10px;border:1px solid var(--border);white-space:nowrap}
+  thead th{position:sticky;top:0;z-index:1;background:#1e3a5f;color:#fff;font-weight:700;font-size:11.5px;letter-spacing:.2px}
+  td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+  td.idx{color:var(--faint);text-align:right;font-variant-numeric:tabular-nums;background:rgba(255,255,255,.02)}
+  tbody tr:nth-child(even) td{background:rgba(255,255,255,.035)}
+  tbody tr:hover td{background:rgba(56,189,248,.09)}
+  .mono{font-variant-numeric:tabular-nums}
+  .cond-habil{color:#bbf7d0} .cond-inhabil{color:#fecaca} .cond-vitalicio{color:#bae6fd} .cond-fallecido,.cond-retirado{color:var(--muted)}
+  .est-partial{color:#fde68a}
+  .pager{display:flex;gap:8px;align-items:center;margin-top:10px;color:var(--muted);font-size:12px;flex-wrap:wrap}
+  .pager button{background:var(--panel2);color:var(--ink);border:1px solid var(--border);padding:6px 12px;font-weight:600}
+  .pager button:disabled{opacity:.4;cursor:default}
+  .estado{color:var(--muted);padding:4px 2px;min-height:22px}
+  .error{color:#fecaca}
+  .foot{color:var(--faint);font-size:11px;text-align:center;margin-top:14px}
+</style>
+</head>
+<body>
+<div class="wrap" id="consulta" data-clave="{{ clave }}">
+  <div class="top">
+    <a class="volver" href="{{ volver }}">← Volver</a>
+    <h1>{{ titulo }}</h1>
+  </div>
+  <div class="sub">{{ descripcion }} · Colegio de Contadores Públicos de Loreto · 100% lectura</div>
+
+  <div class="card criterio" id="criterio">Cargando criterio…</div>
+
+  <div class="card">
+    <div class="seclabel">Filtros</div>
+    <div class="filtros" id="filtros"></div>
+    <div class="filtros" style="margin-top:10px">
+      <div class="f"><label for="orden">Orden</label><select id="orden"></select></div>
+      <div class="f"><button type="button" id="btnBuscar">Consultar</button></div>
+      <div class="f"><button type="button" class="sec" id="btnLimpiar">Restablecer filtros</button></div>
+    </div>
+  </div>
+
+  <div class="estado" id="estado"></div>
+
+  <div class="card" id="totales" style="display:none">
+    <div class="seclabel">Totales del filtro</div>
+    <div class="tot" id="totChips"></div>
+    <div class="grp" id="totGrupos"></div>
+  </div>
+
+  <div class="card" id="salida" style="display:none">
+    <div class="tblwrap">
+      <table id="tabla">
+        <thead id="thead"></thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+    <div class="pager">
+      <button type="button" id="prev">← Anterior</button>
+      <span id="pagInfo"></span>
+      <button type="button" id="next">Siguiente →</button>
+    </div>
+  </div>
+
+  <div class="foot">Mega Módulo de Consultas · paginación en servidor · Colegio de Contadores Públicos de Loreto</div>
+</div>
+<script src="/static/js/consultas/tabla.js?v=50"></script>
+</body>
+</html>
