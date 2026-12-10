@@ -52,7 +52,6 @@ async def generar_ord(
     if member.role not in ROLES_PERMITIDOS:
         return JSONResponse({"error": "Sin permiso"}, status_code=403)
 
-    from app.services.generador_deudas import generar_cuotas_ordinarias
     data = await request.json()
 
     motivo_no = data.get("motivo_no_ejecucion", "").strip()
@@ -65,17 +64,8 @@ async def generar_ord(
             "mensaje": f"Generación omitida: {motivo_no}",
         })
 
-    anio = data.get("anio", date.today().year)
-    mes  = data.get("mes",  date.today().month)
-
-    resultado = generar_cuotas_ordinarias(
-        db              = db,
-        organization_id = member.organization_id,
-        anio            = anio,
-        mes             = mes,
-        created_by      = member.user_id,
-    )
-    return JSONResponse({"ok": True, **resultado})
+    # Tanda 52 (E2): mes y año libres, con las reglas de generar_ordinarias_t52 (al final de este archivo).
+    return JSONResponse(generar_ordinarias_t52(db, member, data.get("anio"), data.get("mes")))
 
 
 # ── ENDPOINT: Generar deudas cuotas fraccionamiento ───────────
@@ -257,18 +247,14 @@ async def generar_ord(
             "mensaje": f"Generación omitida: {motivo_no}",
         })
 
-    anio = data.get("anio", date.today().year)
-    mes  = data.get("mes",  date.today().month)
-
-    resultado = generar_cuotas_ordinarias(
-        db=db, organization_id=member.organization_id,
-        anio=anio, mes=mes, created_by=member.user_id,
-    )
+    resultado = generar_ordinarias_t52(db, member, data.get("anio"), data.get("mes"))   # tanda 52
+    if not resultado.get("ok"):
+        return JSONResponse(resultado)
 
     # Sincronizar condiciones en background
     background_tasks.add_task(_sincronizar_condiciones, member.organization_id)
 
-    return JSONResponse({"ok": True, **resultado, "sincronizacion": "en_progreso"})
+    return JSONResponse({**resultado, "sincronizacion": "en_progreso"})
 
 
 def _hoy_lima():
@@ -482,11 +468,17 @@ async def estado_mes(
         Debt.lote_migracion.like('GEN-ORD-%'),
     ).group_by(Debt.lote_migracion).order_by(func.min(Debt.created_at).desc()).all()
 
+    # Tanda 52 (E2): lo que la pantalla debe decir ANTES de generar (bloqueo por la regla, año lejano, ya existentes).
+    extra = revisar_periodo_t52(db, anio, mes)
+    extra.pop("anio", None), extra.pop("mes", None)
+    extra["existentes"] = _cuotas_existentes_t52(db, member.organization_id, periodo)
+
     if not lotes:
         return JSONResponse({
             "periodo":   periodo,
             "generado":  False,
             "lotes":     [],
+            **extra,
         })
 
     lotes_data = [{
@@ -502,4 +494,172 @@ async def estado_mes(
         "periodo":  periodo,
         "generado": True,
         "lotes":    lotes_data,
+        **extra,
     })
+
+
+# ══════════════════════════════════════════════════════════════════════════════════════════════════
+# Tanda 52 (E2 «Pagar lo que sea»): Generador con mes y año libres
+#   · Años posteriores al actual: solo con la regla de habilidad por vencimiento ENCENDIDA (Parámetros › Habilidad).
+#     Apagada → no se genera y se explica por qué (respuesta normal con «bloqueado», no un error).
+#   · Año lejano (más allá del siguiente): aviso, no bloqueo.
+#   · Un mes que ya existe no se duplica: el servicio omite a quien ya tiene la cuota con el concepto CUOT-ORD; además
+#     se quitan del lote, en el acto, las cuotas creadas a quien ya tenía ese mes con OTRO concepto (importadas del
+#     Excel) o el año registrado como cuota anual (la base no tiene la restricción única de deudas).
+#   · Auditoría: «generador_cuotas_ordinarias» (y «generador_bloqueado» si no se pudo).
+# ══════════════════════════════════════════════════════════════════════════════════════════════════
+GEN_ANIO_MIN = 2015
+GEN_ANIOS_MAX_ADELANTE = 10
+GEN_ANIOS_LEJANO = 1
+
+
+def revisar_periodo_t52(db, anio, mes, hoy=None) -> dict:
+    """{ok, anio, mes, bloqueado, mensaje, aviso, regla_vencimiento}. Sin efectos."""
+    hoy = hoy or _hoy_lima()
+    out = {"ok": True, "bloqueado": False, "mensaje": None, "aviso": None, "regla_vencimiento": None,
+           "anio": None, "mes": None, "anio_actual": hoy.year}
+    try:
+        anio = int(anio if anio not in (None, "") else hoy.year)
+        mes = int(mes if mes not in (None, "") else hoy.month)
+    except (TypeError, ValueError):
+        return {**out, "ok": False, "bloqueado": True, "mensaje": "Elija el mes y el año."}
+    out["anio"], out["mes"] = anio, mes
+    if not 1 <= mes <= 12:
+        return {**out, "ok": False, "bloqueado": True, "mensaje": "El mes debe estar entre 1 y 12."}
+    if anio < GEN_ANIO_MIN or anio > hoy.year + GEN_ANIOS_MAX_ADELANTE:
+        return {**out, "ok": False, "bloqueado": True,
+                "mensaje": "Elija un año entre %d y %d." % (GEN_ANIO_MIN, hoy.year + GEN_ANIOS_MAX_ADELANTE)}
+    try:
+        from app.services.evaluar_habilidad import regla_vencimiento_activa
+        out["regla_vencimiento"] = bool(regla_vencimiento_activa(db))
+    except Exception:
+        out["regla_vencimiento"] = False
+    if anio > hoy.year and not out["regla_vencimiento"]:
+        return {**out, "ok": False, "bloqueado": True, "mensaje": (
+            "Las cuotas de %d todavía no se pueden generar para todo el padrón: primero debe encenderse la regla de "
+            "habilidad por vencimiento (Parámetros › Habilidad). Con la regla apagada, las cuotas de %d contarían "
+            "como deuda desde hoy y dejarían inhábiles a colegiados que están al día. Mientras tanto, Caja puede "
+            "cobrar meses de %d a quien quiera adelantar.") % (anio, anio, anio)}
+    if anio > hoy.year + GEN_ANIOS_LEJANO:
+        out["aviso"] = ("%d está a %d años: revise que el año sea el correcto. Las cuotas quedan pendientes para "
+                        "todo el padrón hasta que se paguen." % (anio, anio - hoy.year))
+    return out
+
+
+def _cuotas_existentes_t52(db, organization_id: int, periodo: str) -> int:
+    """Cuotas ordinarias de ese mes que ya existen (cualquier origen: Generador, Pronto Pago, Caja, Excel)."""
+    from sqlalchemy import text
+    return int(db.execute(text("""
+        SELECT count(*) FROM debts WHERE organization_id = :o AND debt_type = 'cuota_ordinaria' AND periodo = :p
+          AND COALESCE(status, '') NOT IN ('annulled', 'cancelled') AND COALESCE(estado_gestion, '') <> 'anulada'
+    """), {"o": organization_id, "p": periodo}).scalar() or 0)
+
+
+def _en_riesgo_duplicado_t52(db, organization_id: int, anio: int, mes: int) -> list:
+    """Colegiados que ya tienen ese mes con OTRO concepto (o sin concepto), o el año como cuota anual: el servicio no
+    los ve (solo mira el concepto CUOT-ORD) y les crearía la cuota otra vez."""
+    from sqlalchemy import text
+    return [r[0] for r in db.execute(text("""
+        SELECT DISTINCT d.colegiado_id FROM debts d
+        WHERE d.organization_id = :o AND d.debt_type = 'cuota_ordinaria'
+          AND COALESCE(d.status, '') NOT IN ('annulled', 'cancelled') AND COALESCE(d.estado_gestion, '') <> 'anulada'
+          AND ((d.periodo = :p AND d.concepto_cobro_id IS DISTINCT FROM
+                  (SELECT id FROM conceptos_cobro WHERE organization_id = :o AND codigo = 'CUOT-ORD' AND activo LIMIT 1))
+               OR (d.periodo = :a AND COALESCE(d.amount, 0) > 0))
+    """), {"o": organization_id, "p": "%d-%02d" % (anio, mes), "a": str(anio)}).fetchall()]
+
+
+def _quitar_duplicados_t52(db, organization_id: int, lote_id: str, colegiado_ids: list) -> list:
+    """Borra del lote recién generado las cuotas (pendientes y sin pagos) de quienes ya tenían ese mes."""
+    from sqlalchemy import text
+    if not lote_id or not colegiado_ids:
+        return []
+    filas = db.execute(text("""
+        DELETE FROM debts d WHERE d.lote_migracion = :l AND d.status = 'pending' AND d.colegiado_id = ANY(:c)
+          AND NOT EXISTS (SELECT 1 FROM payment_debts pd WHERE pd.debt_id = d.id)
+        RETURNING d.id, d.colegiado_id
+    """), {"l": lote_id, "c": list(colegiado_ids)}).fetchall()
+    return [{"deuda_id": r[0], "colegiado_id": r[1]} for r in filas]
+
+
+def _auditar_generador_t52(db, member, accion: str, detalle: dict, monto=None):
+    """audit_log_finanzas (pestaña Auditoría). Nunca lanza."""
+    try:
+        import json as _json
+        from datetime import datetime as _dt, timezone as _tz
+        from app.models_audit_finanzas import AuditLogFinanzas
+        nombre = None
+        try:
+            from sqlalchemy import text
+            nombre = db.execute(text("SELECT name FROM users WHERE id = :u"), {"u": member.user_id}).scalar()
+        except Exception:
+            pass
+        db.add(AuditLogFinanzas(
+            organization_id=member.organization_id, accion=accion, actor_id=member.user_id, actor_nombre=nombre,
+            actor_rol=getattr(member, "role", None), entidad_tipo="organizacion", entidad_id=member.organization_id,
+            monto=monto, detalle=_json.loads(_json.dumps(detalle or {}, default=str)), created_at=_dt.now(_tz.utc)))
+        db.commit()
+    except Exception as e:
+        import logging
+        logging.getLogger(__name__).error("[Generador] no se pudo registrar la auditoría %s: %s", accion, e)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
+def generar_ordinarias_t52(db, member, anio, mes) -> dict:
+    """Generación de cuotas ordinarias con las reglas de la tanda 52. Devuelve el dict para la pantalla."""
+    from app.services.generador_deudas import generar_cuotas_ordinarias
+    rev = revisar_periodo_t52(db, anio, mes)
+    if not rev["ok"]:
+        _auditar_generador_t52(db, member, "generador_bloqueado", {
+            "anio": rev.get("anio") if rev.get("anio") is not None else anio,
+            "mes": rev.get("mes") if rev.get("mes") is not None else mes,
+            "motivo": rev["mensaje"], "regla_vencimiento": rev.get("regla_vencimiento")})
+        return {"ok": False, "accion": "bloqueado", "bloqueado": True, "mensaje": rev["mensaje"], "error": None}
+    anio, mes = rev["anio"], rev["mes"]
+    periodo = "%d-%02d" % (anio, mes)
+    existentes_antes = _cuotas_existentes_t52(db, member.organization_id, periodo)
+    riesgo = _en_riesgo_duplicado_t52(db, member.organization_id, anio, mes)
+
+    resultado = generar_cuotas_ordinarias(
+        db=db, organization_id=member.organization_id,
+        anio=anio, mes=mes, created_by=member.user_id,
+    )
+    if resultado.get("error"):
+        _auditar_generador_t52(db, member, "generador_bloqueado", {"anio": anio, "mes": mes,
+                                                                   "motivo": resultado["error"]})
+        return {"ok": False, **resultado}
+
+    quitadas = []
+    if riesgo and resultado.get("lote_id"):
+        try:
+            quitadas = _quitar_duplicados_t52(db, member.organization_id, resultado["lote_id"], riesgo)
+            if quitadas:
+                # quien tenía esa cuota repetida vuelve a evaluarse sin ella
+                from app.models import Colegiado
+                from app.services.evaluar_habilidad import sincronizar_condicion
+                org_dict = {"id": member.organization_id, "config": {}}
+                for cid in {q["colegiado_id"] for q in quitadas}:
+                    col = db.query(Colegiado).filter(Colegiado.id == cid).first()
+                    if col is not None:
+                        sincronizar_condicion(db, col, org_dict, origen="generador.duplicados")
+            db.commit()
+        except Exception as e:
+            db.rollback()
+            import logging
+            logging.getLogger(__name__).error("[Generador] no se pudieron quitar duplicados del lote %s: %s",
+                                              resultado.get("lote_id"), e)
+        resultado["generadas"] = max(0, int(resultado.get("generadas") or 0) - len(quitadas))
+        resultado["omitidas"] = int(resultado.get("omitidas") or 0) + len(quitadas)
+
+    resultado.pop("detalle", None)      # la lista completa no hace falta en pantalla (sigue en el log del servicio)
+    _auditar_generador_t52(db, member, "generador_cuotas_ordinarias", {
+        "periodo": periodo, "lote_id": resultado.get("lote_id"), "generadas": resultado.get("generadas"),
+        "omitidas": resultado.get("omitidas"), "errores": resultado.get("errores"),
+        "cambios_condicion": resultado.get("cambios_condicion"), "ya_existian": existentes_antes,
+        "duplicados_evitados": len(quitadas), "aviso": rev.get("aviso"),
+        "regla_vencimiento": rev.get("regla_vencimiento"), "anio_futuro": anio > rev["anio_actual"]})
+    return {"ok": True, **resultado, "aviso": rev.get("aviso"), "ya_existian": existentes_antes,
+            "duplicados_evitados": len(quitadas)}

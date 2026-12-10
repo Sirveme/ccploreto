@@ -185,6 +185,9 @@ class ItemCobro(BaseModel):
     cantidad: int = 1
     monto_unitario: float = 0
     monto_total: float = 0
+    # Tanda 52 (E3): tipo «cuota_mes» = cuota ordinaria de ese año y mes (se crea en el mismo cobro si no existe).
+    anio: Optional[int] = None
+    mes: Optional[int] = None
 
 
 # Pago mixto: catálogo de medios permitidos en el desglose.
@@ -338,6 +341,16 @@ async def buscar_colegiado(
         ))
 
     return resultados
+
+
+@router.get("/meses/{colegiado_id}", dependencies=[_T22_CONSULTA])
+async def meses_por_anio(colegiado_id: int, anio: Optional[int] = None, db: Session = Depends(get_db)):
+    """Tanda 52 (E3): los 12 meses de un año para «Pagar meses» (solo lectura; la lógica está en cuotas_mes_service)."""
+    from app.services.cuotas_mes_service import hoy_lima as _t52_hoy, situacion_anio as _t52_situacion
+    colegiado = db.query(Colegiado).filter(Colegiado.id == colegiado_id).first()
+    if not colegiado:
+        raise HTTPException(404, detail="Colegiado no encontrado")
+    return _t52_situacion(db, colegiado, int(anio or (_t52_hoy().year + 1)))
 
 
 @router.get("/deudas/{colegiado_id}", dependencies=[_T22_CONSULTA])
@@ -725,6 +738,16 @@ async def registrar_cobro(
     deudas_a_pagar = []
 
     for item in cobro.items:
+        # Tanda 52 (E3 «pagar cualquier mes y año»): año + mes → deuda concreta. Si no existe se CREA aquí, sin commit:
+        # el único commit de este cobro la confirma; si el cobro falla, no queda nada. Luego sigue como una deuda más.
+        if item.tipo == "cuota_mes":
+            from app.services.cuotas_mes_service import resolver_item as _t52_resolver
+            try:
+                _t52_deuda, _ = _t52_resolver(db, colegiado, item.anio, item.mes, item.monto_total,
+                                              actor_user_id=member.user_id, actor_rol=member.role)
+            except ValueError as _t52_e:
+                raise HTTPException(409, detail=str(_t52_e))
+            item = ItemCobro(tipo="deuda", deuda_id=_t52_deuda.id, monto_total=item.monto_total or 0)
         if item.tipo == "deuda" and item.deuda_id:
             deuda = db.query(Debt).filter(
                 Debt.id == item.deuda_id,

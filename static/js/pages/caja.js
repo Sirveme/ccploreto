@@ -887,7 +887,8 @@ function selCol(col) {
     // Tanda 13: al cambiar de colegiado, el carrito NO conserva deudas del anterior (se cobrarían a otro).
     if (colActual && colActual.id !== col.id) {
         const antes = carrito.length;
-        carrito = carrito.filter(i => i.tipo !== 'deuda');
+        carrito = carrito.filter(i => i.tipo !== 'deuda' && i.tipo !== 'cuota_mes');   // tanda 52: meses por crear también
+        pmReset();
         if (carrito.length !== antes) {
             renderCarrito();
             toast('Se quitaron del carrito las deudas del colegiado anterior', 'warn');
@@ -922,7 +923,8 @@ function limpiarCol() {
     document.getElementById('colCard').classList.remove('active');
     document.getElementById('panelDeudas').innerHTML = '<div class="empty"><div class="empty-icon">📋</div><div class="empty-title">Busca un colegiado</div><div class="empty-desc">DNI, matrícula o nombre</div></div>';
     document.getElementById('cntDeudas').textContent = '0';
-    carrito = carrito.filter(i => i.tipo !== 'deuda');
+    carrito = carrito.filter(i => i.tipo !== 'deuda' && i.tipo !== 'cuota_mes');   // tanda 52
+    pmReset();
     renderCarrito();
     document.getElementById('searchInput').focus();
 
@@ -962,6 +964,8 @@ async function cargarDeudas(id) {
     cargarAvisosExternos(id);
     // Tanda 45: pronto pago (aparte: si falla, el cobro sigue).
     cargarProntoPago(id);
+    // Tanda 52: «Pagar meses» abierto → se refresca (tras un cobro, los meses pasan a pagados).
+    if (_pmAbierto && _pmCol === id) pmCargar(id, _pmAnio);
 }
 
 // Fase 3 — cruce de pagos externos (solicitud pendiente / pago registrado).
@@ -985,11 +989,11 @@ function renderDeudas() {
     const p = document.getElementById('panelDeudas');
     document.getElementById('cntDeudas').textContent = deudasDisp.length;
     if (!deudasDisp.length) {
-        p.innerHTML = ppBannerHtml() + '<div class="empty"><div class="empty-icon">✅</div><div class="empty-title">Sin deudas pendientes</div></div>';
+        p.innerHTML = ppBannerHtml() + pmHtml() + '<div class="empty"><div class="empty-icon">✅</div><div class="empty-title">Sin deudas pendientes</div></div>';
         return;
     }
     const sel = carrito.filter(i => i.tipo === 'deuda').map(i => i.deuda_id);
-    p.innerHTML = ppBannerHtml() + `<div class="section-box red"><div class="sec-title red">📋 Deudas pendientes</div>
+    p.innerHTML = ppBannerHtml() + pmHtml() + `<div class="section-box red"><div class="sec-title red">📋 Deudas pendientes</div>
         <button class="btn-sel-all" onclick="selTodas()">Seleccionar todas (${deudasDisp.length})</button>
         ${deudasDisp.map(d => `<div class="deuda-row ${sel.includes(d.id) ? 'selected' : ''}" onclick="togDeuda(${d.id})">
             <div class="d-check">${sel.includes(d.id) ? '✓' : ''}</div>
@@ -1105,6 +1109,149 @@ async function ppPreparar() {
     } catch (err) { toast('Error de conexión', 'err'); if (btn) btn.disabled = false; }
 }
 
+
+/* ══════════════════════════════════════════════════
+   TANDA 52 — PAGAR CUALQUIER MES Y AÑO (incluye «Adelantar cuotas»)
+   El servidor dice el estado de cada mes (/api/caja/meses/{id}?anio=). Un mes que ya existe se cobra como deuda
+   (admite pago a cuenta); uno que no existe va como «cuota_mes»: Caja lo crea y lo cobra en la MISMA operación
+   (si el cobro falla, no queda nada). Precio del catálogo. No se ofrece a vitalicios, retirados, fallecidos ni
+   suspendidos (lo decide el servidor y lo explica).
+   ══════════════════════════════════════════════════ */
+let _pm = null;            // respuesta del servidor para el año en pantalla
+let _pmCol = null;         // colegiado al que corresponde
+let _pmAnio = null;
+let _pmAbierto = false;
+let _pmCargando = false;
+const PM_MES_CORTO = ['', 'Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Set', 'Oct', 'Nov', 'Dic'];
+const PM_COLOR = {
+    pagada: '#22c55e', pendiente: '#f59e0b', parcial: '#f59e0b', por_crear: '#38bdf8', gracia: '#64748b',
+    en_plan: '#a78bfa', en_pago: '#ef6b6b', pronto_pago: '#f59e0b', no_exigible: '#64748b', anulada: '#64748b'
+};
+
+function pmAnioActual() {
+    const ah = new Date();
+    ah.setMinutes(ah.getMinutes() + ah.getTimezoneOffset() - 300);   // hora de Lima
+    return ah.getFullYear();
+}
+
+function pmReset() { _pm = null; _pmCol = null; _pmAnio = null; _pmAbierto = false; }
+
+function pmEsc(t) { return String(t == null ? '' : t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+async function pmAbrir(anio) {
+    if (!colActual) return;
+    _pmAbierto = true;
+    await pmCargar(colActual.id, anio || _pmAnio || (pmAnioActual() + 1));
+}
+
+function pmCerrar() { _pmAbierto = false; renderDeudas(); }
+
+async function pmCargar(id, anio) {
+    _pmAnio = parseInt(anio, 10); _pmCol = id; _pmCargando = true; _pm = null;
+    renderDeudas();
+    try {
+        const r = await fetch(`${API}/meses/${id}?anio=${_pmAnio}`);
+        const d = await r.json().catch(() => null);
+        if (!colActual || colActual.id !== id || _pmAnio !== parseInt(anio, 10)) return;   // otra pantalla
+        _pm = r.ok ? d : { disponible: false, motivo: (d && d.detail) || 'No se pudo consultar los meses', meses: [] };
+    } catch (e) {
+        _pm = { disponible: false, motivo: 'Error de conexión al consultar los meses', meses: [] };
+    }
+    _pmCargando = false;
+    renderDeudas();
+}
+
+// Un mes de un paquete de Pronto Pago preparado va como «cuota_mes»: el servidor libera el paquete y lo cobra a precio normal.
+function pmDeuda(m) { return m.deuda_id && m.estado !== 'pronto_pago' ? m.deuda_id : null; }
+
+function pmEnCarrito(m) {
+    if (pmDeuda(m)) return carrito.some(x => x.tipo === 'deuda' && x.deuda_id === m.deuda_id);
+    return carrito.some(x => x.tipo === 'cuota_mes' && x.anio === _pmAnio && x.mes === m.mes);
+}
+
+function pmQuitar(m) {
+    carrito = carrito.filter(x => !(pmDeuda(m) ? (x.tipo === 'deuda' && x.deuda_id === m.deuda_id)
+                                              : (x.tipo === 'cuota_mes' && x.anio === _pmAnio && x.mes === m.mes)));
+}
+
+function pmAgregar(m) {
+    if (pmEnCarrito(m)) return;
+    if (m.estado === 'pronto_pago') toast(`${m.etiqueta}: al cobrarlo suelto se libera el paquete de Pronto Pago y se cobra a precio normal`, 'warn');
+    if (pmDeuda(m)) {
+        carrito.push({ tipo: 'deuda', deuda_id: m.deuda_id, descripcion: `Cuota Ordinaria ${m.etiqueta} ${m.periodo}`,
+                       monto: m.saldo, saldo: m.saldo });
+    } else {
+        carrito.push({ tipo: 'cuota_mes', anio: _pmAnio, mes: m.mes, descripcion: `Cuota Ordinaria ${m.etiqueta}`,
+                       monto: _pm.precio, saldo: _pm.precio });
+    }
+}
+
+function pmTog(mes) {
+    if (!_pm || _pmCol !== (colActual && colActual.id)) return;
+    const m = (_pm.meses || []).find(x => x.mes === mes);
+    if (!m) return;
+    if (!m.seleccionable) { toast(`${m.etiqueta}: ${m.texto}`, 'warn'); return; }
+    if (pmEnCarrito(m)) pmQuitar(m); else pmAgregar(m);
+    renderDeudas(); renderCarrito();
+}
+
+function pmTodos() {
+    if (!_pm) return;
+    const libres = (_pm.meses || []).filter(m => m.seleccionable);
+    const todos = libres.length && libres.every(pmEnCarrito);
+    libres.forEach(m => todos ? pmQuitar(m) : pmAgregar(m));
+    renderDeudas(); renderCarrito();
+}
+
+function pmHtml() {
+    if (!colActual) return '';
+    const sig = pmAnioActual() + 1;
+    const caja = 'border:1px solid rgba(56,189,248,.3);background:rgba(56,189,248,.06);margin-bottom:10px';
+    if (!_pmAbierto || _pmCol !== colActual.id) {
+        return `<div class="section-box" style="${caja};display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+            <span style="flex:1;min-width:160px;font-size:12px;color:#94a3b8">📅 Pagar cualquier mes y año</span>
+            <button class="btn-sel-all" style="margin:0" onclick="pmAbrir(${sig})">Adelantar cuotas ${sig}</button>
+            <button class="btn-sel-all" style="margin:0" onclick="pmAbrir(${pmAnioActual()})">Elegir año y meses</button>
+        </div>`;
+    }
+    const act = pmAnioActual();
+    let anios = '';
+    for (let a = act - 6; a <= act + 10; a++) anios += `<option value="${a}"${a === _pmAnio ? ' selected' : ''}>${a}</option>`;
+    const cab = `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+            <span style="flex:1;min-width:140px;font-size:12px;font-weight:700;color:#38bdf8">📅 Pagar meses de</span>
+            <select onchange="pmCargar(${colActual.id}, this.value)" style="padding:5px;background:#1e293b;border:1px solid #334155;border-radius:4px;color:#e2e8f0;font-size:12px">${anios}</select>
+            <button class="btn-sel-all" style="margin:0" onclick="pmCerrar()">Cerrar</button>
+        </div>`;
+    if (_pmCargando || !_pm) return `<div class="section-box" style="${caja}">${cab}<div style="font-size:12px;color:#94a3b8">⏳ Consultando…</div></div>`;
+    const avisos = [];
+    if (_pm.aviso) avisos.push(`<div style="font-size:11px;color:#f59e0b;margin-bottom:6px">⚠ ${pmEsc(_pm.aviso)}</div>`);
+    if (_pm.pronto_pago && _pm.pronto_pago.aviso) avisos.push(`<div style="font-size:11px;color:#f59e0b;margin-bottom:6px">🎯 ${pmEsc(_pm.pronto_pago.aviso)}</div>`);
+    if (!_pm.meses || !_pm.meses.length) {
+        return `<div class="section-box" style="${caja}">${cab}${avisos.join('')}<div style="font-size:12px;color:#f59e0b">ℹ ${pmEsc(_pm.motivo || 'No hay meses para cobrar.')}</div></div>`;
+    }
+    const chips = _pm.meses.map(m => {
+        const dentro = pmEnCarrito(m);
+        const col = PM_COLOR[m.estado] || '#94a3b8';
+        const monto = m.seleccionable && m.saldo != null ? `S/ ${parseFloat(m.saldo).toFixed(2)}` : '';
+        return `<div onclick="pmTog(${m.mes})" title="${pmEsc(m.etiqueta + ': ' + m.texto)}"
+                    style="cursor:${m.seleccionable ? 'pointer' : 'not-allowed'};border-radius:6px;padding:6px 4px;text-align:center;
+                           border:1px solid ${dentro ? '#38bdf8' : 'rgba(255,255,255,.08)'};
+                           background:${dentro ? 'rgba(56,189,248,.18)' : 'rgba(0,0,0,.2)'};opacity:${m.seleccionable || m.estado === 'pagada' ? 1 : .6}">
+                    <div style="font-size:12px;font-weight:700;color:#e2e8f0">${dentro ? '✓ ' : ''}${PM_MES_CORTO[m.mes]}</div>
+                    <div style="font-size:10px;color:${col}">${pmEsc(m.estado === 'por_crear' ? 'por pagar' : m.estado.replace('_', ' '))}</div>
+                    <div style="font-size:10px;color:#94a3b8">${monto}</div>
+                </div>`;
+    }).join('');
+    const libres = _pm.meses.filter(m => m.seleccionable).length;
+    const pie = libres
+        ? `<button class="btn-sel-all" style="margin-top:8px" onclick="pmTodos()">Todos los meses por pagar de ${_pmAnio} (${libres})</button>`
+        : `<div style="font-size:11px;color:#94a3b8;margin-top:8px">ℹ ${pmEsc(_pm.motivo || 'No quedan meses por cobrar.')}</div>`;
+    return `<div class="section-box" style="${caja}">${cab}${avisos.join('')}
+        <div style="display:grid;grid-template-columns:repeat(6,1fr);gap:4px">${chips}</div>
+        <div style="font-size:10px;color:#64748b;margin-top:6px">Toque un mes para agregarlo o quitarlo del cobro. «Por pagar» = se crea al cobrar (S/ ${parseFloat(_pm.precio || 0).toFixed(2)}). Toque un mes no disponible para ver por qué.</div>
+        ${pie}
+    </div>`;
+}
 
 /* ══════════════════════════════════════════════════
    CATÁLOGO DE CONCEPTOS
@@ -1227,6 +1374,14 @@ function renderCarrito() {
                 <button class="ci-rm" onclick="rmItem(${i})">✕</button>
             </div>`;
         }
+        if (x.tipo === 'cuota_mes') {
+            // Tanda 52: mes que todavía no existe — se crea y se cobra en la misma operación; se cobra completo.
+            return `<div class="cart-item">
+                <div class="ci-info"><div class="ci-name">${x.descripcion}</div><div class="ci-type" style="color:#38bdf8">Mes nuevo · se crea al cobrar · monto completo</div></div>
+                <div class="ci-amt">S/ ${parseFloat(x.monto).toFixed(2)}</div>
+                <button class="ci-rm" onclick="rmItem(${i})">✕</button>
+            </div>`;
+        }
         // Conceptos / otros: monto fijo (sin pago parcial).
         return `<div class="cart-item">
             <div class="ci-info"><div class="ci-name">${x.descripcion}</div><div class="ci-type">Concepto</div></div>
@@ -1256,7 +1411,7 @@ function rmItem(i) {
     const x = carrito[i];
     if (x && x.tipo === 'deuda' && ppEsPaquete(x.deuda_id)) { ppTogPaquete(); return; }   // tanda 48: sale el paquete entero
     carrito.splice(i, 1);
-    if (x.tipo === 'deuda') renderDeudas();
+    if (x.tipo === 'deuda' || x.tipo === 'cuota_mes') renderDeudas();
     renderCarrito();
 }
 
@@ -1452,7 +1607,7 @@ function cambiarTab(t) {
     document.getElementById('panelComprobantes').style.display = t === 'comprobantes' ? 'block' : 'none';
     document.getElementById('panelGenerador').style.display    = t === 'generador'     ? 'block' : 'none';
     
-    if (t === 'generador') cargarResumenFraccionamientos();
+    if (t === 'generador') { genPoblarAnios(); cargarResumenFraccionamientos(); }   // tanda 52: años libres
     if (t === 'egresos') cargarEgresos();
     if (t === 'historial') {
         if (!document.getElementById('histFecha').value) {
@@ -1618,7 +1773,8 @@ function _construirPayloadCobro() {
         items: carrito.map(i => ({
             tipo: i.tipo, deuda_id: i.deuda_id || null, concepto_id: i.concepto_id || null,
             descripcion: i.descripcion, cantidad: i.cantidad || 1,
-            monto_unitario: i.monto_unitario || i.monto, monto_total: i.monto
+            monto_unitario: i.monto_unitario || i.monto, monto_total: i.monto,
+            anio: i.anio || null, mes: i.mes || null   // tanda 52: «cuota_mes»
         })),
         total, metodo_pago: metodo, referencia_pago: ref || null,
         observaciones: obs,
@@ -1747,7 +1903,8 @@ async function ejecutarCobro() {
         items: carrito.map(i => ({
             tipo: i.tipo, deuda_id: i.deuda_id || null, concepto_id: i.concepto_id || null,
             descripcion: i.descripcion, cantidad: i.cantidad || 1,
-            monto_unitario: i.monto_unitario || i.monto, monto_total: i.monto
+            monto_unitario: i.monto_unitario || i.monto, monto_total: i.monto,
+            anio: i.anio || null, mes: i.mes || null   // tanda 52: «cuota_mes»
         })),
         total, metodo_pago: metodo, referencia_pago: ref || null,
         observaciones: obs,
@@ -1841,6 +1998,8 @@ async function ejecutarCobro() {
                 ? (d.detail.mensaje || d.detail.message || JSON.stringify(d.detail))
                 : (d.detail || d.mensaje || d.message || 'Error');
             toast(msg, 'err');
+            // Tanda 52: si el rechazo fue por un mes (pago en curso, paquete preparado…), el panel muestra el estado real.
+            if (_pmAbierto && colActual && _pmCol === colActual.id) pmCargar(colActual.id, _pmAnio);
         }
     } catch (e) { toast('Error', 'err'); }
 }
@@ -4166,6 +4325,20 @@ async function cargarResumenFraccionamientos() {
 }
 
 
+// Tanda 52: años libres en el Generador (el servidor decide si se puede y avisa si el año es lejano).
+function genPoblarAnios() {
+    const sel = document.getElementById('genAnio');
+    if (!sel || sel.dataset.t52) return;
+    const ah = new Date();
+    ah.setMinutes(ah.getMinutes() + ah.getTimezoneOffset() - 300);   // hora de Lima
+    const act = ah.getFullYear();
+    const previo = parseInt(sel.value, 10) || act;
+    let html = '';
+    for (let a = act + 10; a >= 2015; a--) html += `<option value="${a}"${a === previo ? ' selected' : ''}>${a}</option>`;
+    sel.innerHTML = html;
+    sel.dataset.t52 = '1';
+}
+
 async function consultarEstadoMes() {
     const mes  = document.getElementById('genMes').value;
     const anio = document.getElementById('genAnio').value;
@@ -4197,10 +4370,23 @@ async function consultarEstadoMes() {
         const ind = document.getElementById('genEstadoIndicador');
         const lista = document.getElementById('genLotesLista');
  
+        // Tanda 52: año posterior con la regla por vencimiento apagada → no se genera y se explica (no es un error).
+        if (d.bloqueado) {
+            ind.style.background = 'rgba(245,158,11,.08)';
+            ind.style.border = '1px solid rgba(245,158,11,.3)';
+            ind.innerHTML = `<span style="color:#f59e0b">ℹ ${d.mensaje || 'No se puede generar este mes.'}</span>`;
+            lista.innerHTML = '';
+            btnGen.disabled = true;  btnGen.style.opacity = '.4'; btnGen.style.cursor = 'not-allowed';
+            btnRev.disabled = true;  btnRev.style.opacity = '.4'; btnRev.style.cursor = 'not-allowed';
+            return;
+        }
+        const genExtra = (d.aviso ? `<div style="color:#f59e0b;margin-top:4px">⚠ ${d.aviso}</div>` : '')
+            + (d.existentes ? `<div style="color:#94a3b8;margin-top:4px">Ya existen ${d.existentes} cuota(s) de este mes (Generador, Pronto Pago, Caja o Excel): a esos colegiados no se les vuelve a crear.</div>` : '');
+ 
         if (!d.generado) {
             ind.style.background = 'rgba(129,140,248,.1)';
             ind.style.border = '1px solid rgba(129,140,248,.2)';
-            ind.innerHTML = `<span style="color:#818cf8">⭕ Sin deudas generadas para ${d.periodo}</span>`;
+            ind.innerHTML = `<span style="color:#818cf8">⭕ Sin deudas generadas para ${d.periodo}</span>` + genExtra;
             lista.innerHTML = '';
  
             // Habilitar solo Generar
@@ -4209,7 +4395,7 @@ async function consultarEstadoMes() {
         } else {
             ind.style.background = 'rgba(34,197,94,.08)';
             ind.style.border = '1px solid rgba(34,197,94,.2)';
-            ind.innerHTML = `<span style="color:#22c55e">✅ Generado — ${d.periodo}</span>`;
+            ind.innerHTML = `<span style="color:#22c55e">✅ Generado — ${d.periodo}</span>` + genExtra;
  
             lista.innerHTML = d.lotes.map(l => `
                 <div style="background:rgba(0,0,0,.2);border-radius:8px;padding:8px 10px;font-size:11px;">
@@ -4285,8 +4471,13 @@ async function generarCuotasOrdinarias() {
         });
         const d = await r.json();
         if (d.ok) {
-            el.innerHTML = `<span style="color:#22c55e">✅ Lote: <strong>${d.lote_id}</strong> — Generadas: <strong>${d.generadas}</strong> · Omitidas: ${d.omitidas} · Errores: ${d.errores}</span>`;
+            el.innerHTML = `<span style="color:#22c55e">✅ Lote: <strong>${d.lote_id}</strong> — Generadas: <strong>${d.generadas}</strong> · Omitidas: ${d.omitidas} · Errores: ${d.errores}</span>`
+                + (d.duplicados_evitados ? `<div style="color:#94a3b8">${d.duplicados_evitados} no se crearon porque ese colegiado ya tenía el mes (o el año) registrado de otra forma.</div>` : '')
+                + (d.aviso ? `<div style="color:#f59e0b">⚠ ${d.aviso}</div>` : '');
             setTimeout(() => consultarEstadoMes(), 1000);
+        } else if (d.bloqueado) {
+            // Tanda 52: no es un error — se explica por qué no se generó.
+            el.innerHTML = `<span style="color:#f59e0b">ℹ ${d.mensaje}</span>`;
         } else {
             el.innerHTML = `<span style="color:#ef4444">❌ ${d.error || 'Error'}</span>`;
             btn.disabled = false; btn.style.opacity='1'; btn.style.cursor='pointer';
