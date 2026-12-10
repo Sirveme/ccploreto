@@ -84,6 +84,15 @@ def iniciar_scheduler():
             replace_existing=True,
             max_instances=1,
         )
+        # Tanda 51: revisión de habilidad del padrón — cada noche 03:00 (Lima). Por defecto en modo INFORME (no cambia a
+        # nadie; deja los números en Auditoría). Parámetro habilidad › revision_nocturna: apagada | informe | aplicar.
+        scheduler.add_job(
+            job_habilidad_revision,
+            trigger=CronTrigger(hour=3, minute=0),
+            id="habilidad_revision_nocturna",
+            replace_existing=True,
+            max_instances=1,
+        )
         scheduler.start()
         logger.info("[FOMO] Scheduler iniciado — fomo 1h + resúmenes 1h + asambleas 30min "
                     "+ aportes (cierre 01:30, recálculo 02:00)")
@@ -446,6 +455,17 @@ def job_acuerdo007_barrido():
             logger.error("[Acuerdo 007] barrido con error: %s", r["error"])
     except Exception as e:
         logger.error("[Acuerdo 007] el barrido no pudo correr: %s", e)
+
+
+def job_habilidad_revision():
+    """Tanda 51: revisión nocturna de habilidad (informe o aplicar, según el parámetro)."""
+    try:
+        from app.services.habilidad_revision import revision_nocturna
+        r = revision_nocturna()
+        if isinstance(r, dict) and r.get("error"):
+            logger.error("[Habilidad] revisión nocturna con error: %s", r["error"])
+    except Exception as e:
+        logger.error("[Habilidad] la revisión nocturna no pudo correr: %s", e)
 
 
 def job_pronto_pago_barrido():

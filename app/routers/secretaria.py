@@ -643,41 +643,20 @@ async def registrar_pago(
 
     # ── EVALUAR HABILIDAD ──
     org_data = getattr(request.state, "org", None) or {}
-    cambio = sincronizar_condicion(db, colegiado, org_data)
+    cambio = sincronizar_condicion(db, colegiado, org_data, origen="secretaria.registrar_pago")
     if cambio:
         db.commit()
 
-    # ── REGLA 3 MESES: pago de Diciembre sin multas → habilidad hasta 31/03 siguiente ──
+    # ── Tanda 51: «HÁBIL HASTA» con la función única (cualquier año, sin huecos; año completo sin multas → 31/03
+    #    del año siguiente; nunca acorta). Reemplaza la regla anterior de «diciembre pagado → 31/03». ──
     nota_habilidad_extra = None
-    meses_dic = [
-        d for d in deudas
-        if d.periodo and str(d.periodo).endswith("-12")
-    ]
-    # La regla aplica solo cuando el pago cubre completamente diciembre
-    # (no aplica a pagos parciales sobre la cuota de diciembre).
-    if meses_dic and not es_pago_parcial:
-        multas_pendientes = db.query(Debt).filter(
-            Debt.colegiado_id == pago.colegiado_id,
-            Debt.debt_type == "multa",
-            Debt.status.in_(["pending", "partial"]),
-            ~Debt.estado_gestion.in_(["condonada", "justificada", "compensada", "exonerada"]),
-        ).count()
-
-        if multas_pendientes == 0:
-            anio_dic = int(str(meses_dic[0].periodo)[:4])
-            nueva_vence = vence_hasta(date(anio_dic + 1, 3, 31))   # fecha sin hora (00:00 UTC)
-            colegiado.habilidad_vence = nueva_vence
-            colegiado.condicion = "habil"
-            colegiado.fecha_actualizacion_condicion = ahora
+    if any((getattr(d, "debt_type", None) == "cuota_ordinaria") for d in deudas):
+        from app.utils.habilidad_hasta import extender_tras_pago
+        _ext = extender_tras_pago(db, colegiado, ahora.date())
+        if _ext.get("aplicada"):
             db.commit()
-            nota_habilidad_extra = (
-                f"Vigencia extendida 3 meses por pago completo del año "
-                f"{anio_dic} — hábil hasta 31/03/{anio_dic + 1}"
-            )
-            logger.info(
-                f"SECRETARIA regla +3 meses aplicada para colegiado {colegiado.id}: "
-                f"habilidad_vence={nueva_vence.date()}"
-            )
+            nota_habilidad_extra = _ext["leyenda"]
+            logger.info(f"SECRETARIA hábil hasta extendido para colegiado {colegiado.id}: {_ext['habil_hasta']}")
 
     # ── FORZAR CONDICIÓN (si se solicitó) ──
     if pago.forzar_condicion in ("habil", "inhabil"):
@@ -690,6 +669,13 @@ async def registrar_pago(
                 pass
         elif pago.forzar_condicion == "inhabil":
             colegiado.habilidad_vence = None
+        # Tanda 51 (decisión 2): inhabilitar a mano pone la marca «inhabilitación manual»; habilitar a mano la quita.
+        from app.services.evaluar_habilidad import poner_marca_manual, quitar_marca_manual
+        if pago.forzar_condicion == "inhabil":
+            poner_marca_manual(db, colegiado, motivo="Forzado desde Secretaría (registrar pago)",
+                               actor_user_id=getattr(current_member, "user_id", None))
+        else:
+            quitar_marca_manual(db, colegiado, actor_user_id=getattr(current_member, "user_id", None))
         db.commit()
         logger.info(f"SECRETARIA forzó condición={pago.forzar_condicion} para colegiado {colegiado.id} por operador DNI:{operador_dni}")
 
@@ -822,6 +808,14 @@ async def actualizar_condicion(
     else:  # inhabil
         colegiado.habilidad_vence = None
         colegiado.motivo_inhabilidad = datos.motivo
+    # Tanda 51 (decisión 2): inhabilitar a mano pone la marca «inhabilitación manual» (la revisión automática no la
+    # deshace); habilitar a mano (o fallecido/vitalicio) la quita.
+    from app.services.evaluar_habilidad import poner_marca_manual, quitar_marca_manual
+    if datos.condicion == "inhabil":
+        poner_marca_manual(db, colegiado, motivo=(datos.motivo or "Inhabilitado desde Secretaría"),
+                           actor_user_id=getattr(current_member, "user_id", None))
+    else:
+        quitar_marca_manual(db, colegiado, actor_user_id=getattr(current_member, "user_id", None))
 
     # ── Auditoría ──
     vence_str = fmt_habilidad(colegiado.habilidad_vence) if colegiado.habilidad_vence else "—"
