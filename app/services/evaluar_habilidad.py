@@ -82,7 +82,7 @@ class ResultadoHabilidad:
     cuotas_pendientes_total: int = 0      # todas las ordinarias pendientes (vencidas o no)
     cuotas_no_vencidas: int = 0           # pendientes cuyo vencimiento aún no pasó
     regla_vencimiento: bool = False       # True = solo contaron las vencidas
-    bloqueos_rehabilitar: list = field(default_factory=list)   # multas / extraordinarias (no inhabilitan en la sincronización)
+    bloqueos_rehabilitar: list = field(default_factory=list)   # multas / extraordinarias / derecho de colegiatura (no inhabilitan en la sincronización)
     tiene_plan_real: bool = False         # plan de fraccionamiento activo según la tabla (no la marca del colegiado)
 
 
@@ -161,13 +161,15 @@ def _vencida(item, hoy) -> bool:
 
 
 def _bloqueos(deuda_info: dict) -> list:
-    """Multas y cuotas extraordinarias con saldo, en cualquiera de los dos formatos. En la sincronización solo
-    BLOQUEAN la rehabilitación (decisión 1, 10-dic-2026); no inhabilitan por sí solas."""
+    """Multas, cuotas extraordinarias y derecho de colegiatura con saldo, en cualquiera de los dos formatos. En la
+    sincronización solo BLOQUEAN la rehabilitación (decisión 1, 10-dic-2026; derecho de colegiatura: tanda 51b)."""
     items = list(deuda_info.get("obligaciones") or []) + list(deuda_info.get("detalle") or [])
     vistos, out = set(), []
     for o in items:
         tipo = o.get("categoria") or o.get("tipo")
-        if tipo not in ("multa", "cuota_extraordinaria"):
+        if tipo == "derecho" and "colegiatura" in (o.get("concepto") or "").lower():
+            tipo = "derecho_colegiatura"          # mismo criterio que la regla DER-COL (no DER-AUD/DER-SOC)
+        if tipo not in ("multa", "cuota_extraordinaria", "derecho_colegiatura"):
             continue
         saldo = o.get("balance") if o.get("balance") is not None else o.get("saldo", 0)
         try:
@@ -442,7 +444,7 @@ def debe_mostrar_portal_inactivo(
 # Sincronización de la condición — tanda 51 (decisiones de Duilio, 10-dic-2026)
 #   · Inhabilita (hábil → inhábil) solo si: el motor dice inhabilitar, NO tiene plan activo (marca o plan real) y su
 #     «hábil hasta» no está en el futuro (decisión 4: un «hábil hasta» futuro manda sobre la deuda vencida).
-#   · Rehabilita (inhábil → hábil) solo si: el motor no ve motivo, NO tiene multas ni cuotas extraordinarias
+#   · Rehabilita (inhábil → hábil) solo si: el motor no ve motivo, NO tiene multas, cuotas extraordinarias ni derecho de colegiatura
 #     pendientes (decisión 1: solo bloquean) y NO tiene la marca «inhabilitación manual» (decisión 2). Un plan activo
 #     y al día rehabilita (decisión 5). «Hábil hasta» al rehabilitar: función única (app/utils/habilidad_hasta.py),
 #     nunca menos que el 31/12 del año en curso (lo de siempre) y nunca acorta.
@@ -468,26 +470,19 @@ def tabla_marca_manual_existe(db) -> bool:
     return bool(ok)
 
 
-# Frases que escribe el propio sistema en motivo_inhabilidad (lo demás se considera escrito a mano).
-def motivo_es_del_sistema(motivo) -> bool:
-    m = (motivo or "").strip().lower()
-    return (not m) or any(f in m for f in ("ordinaria", "impaga", "derecho de colegiatura pendiente",
-                                           "saldo por pérdida", "atrasada", "candidato a retiro",
-                                           "reclasificado desde candidato_retiro"))
-
-
 def tiene_marca_manual(db, colegiado) -> bool:
-    """Decisión 2: marca «inhabilitación manual». Sin la tabla (sin el SQL) se usa el criterio conservador: un motivo
-    escrito que no es del sistema cuenta como manual."""
-    if tabla_marca_manual_existe(db):
-        from sqlalchemy import text as _text
-        return db.execute(_text("SELECT 1 FROM habilidad_marca_manual WHERE colegiado_id = :c AND activa"),
-                          {"c": colegiado.id}).first() is not None
-    return not motivo_es_del_sistema(getattr(colegiado, "motivo_inhabilidad", None))
+    """Decisión 2 (ajustada en la tanda 51b): solo cuenta una marca ACTIVA en la tabla habilidad_marca_manual, que
+    pone Secretaría al inhabilitar a mano. Sin marca no es manual; si la tabla no existe, nadie es manual. El motivo
+    escrito a mano ya NO se usa como criterio."""
+    if not tabla_marca_manual_existe(db):
+        return False
+    from sqlalchemy import text as _text
+    return db.execute(_text("SELECT 1 FROM habilidad_marca_manual WHERE colegiado_id = :c AND activa"),
+                      {"c": colegiado.id}).first() is not None
 
 
 def poner_marca_manual(db, colegiado, *, motivo, actor_user_id=None):
-    """Secretaría inhabilita a mano → marca. No hace commit. Sin la tabla no hace nada (rige el criterio del motivo)."""
+    """Secretaría inhabilita a mano → marca. No hace commit. Sin la tabla no hace nada (y nadie es manual)."""
     if not tabla_marca_manual_existe(db):
         return False
     from sqlalchemy import text as _text
@@ -592,7 +587,9 @@ def decidir_condicion(db, colegiado, org: dict, *, regla_vencimiento=None, deuda
             out["bloqueo"] = "inhabilitación manual"
         elif r.bloqueos_rehabilitar:
             tipos = sorted({b["tipo"] for b in r.bloqueos_rehabilitar})
-            out["bloqueo"] = "deuda pendiente: " + ", ".join("multa" if t == "multa" else "cuota extraordinaria" for t in tipos)
+            _etq = {"multa": "multa", "cuota_extraordinaria": "cuota extraordinaria",
+                    "derecho_colegiatura": "derecho de colegiatura"}
+            out["bloqueo"] = "deuda pendiente: " + ", ".join(_etq.get(t, t) for t in tipos)
         elif r.tiene_fracc:
             # Plan activo y al día: «hábil hasta» por la regla del plan (congelada): fin del mes en curso o lo ya
             # ganado con cuotas del plan pagadas, lo mayor. Nunca el 31/12.
