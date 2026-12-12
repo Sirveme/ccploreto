@@ -3698,6 +3698,9 @@ async def sync_sunat_estados(
     (status='accepted') pero aún no tienen `codigo_sunat` en
     `facturalo_response → comprobante`.
     """
+    # Solo admin, tesorero y sote: consulta a Facturalo con las credenciales del Colegio y escribe en comprobantes.
+    if getattr(member, "role", None) not in ("admin", "tesorero", "sote"):
+        raise HTTPException(status_code=403, detail="Solo admin o tesorero pueden sincronizar comprobantes")
     from sqlalchemy.orm.attributes import flag_modified
 
     candidatos = db.query(Comprobante).filter(
