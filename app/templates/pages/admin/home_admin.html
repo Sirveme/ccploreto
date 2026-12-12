@@ -132,6 +132,19 @@
         </a>
 
         {% if es_admin %}
+        <!-- Tarjeta: Catálogo de conceptos de pago (solo admin) -->
+        <a href="/admin/catalogo"
+           class="bg-gradient-to-br from-indigo-600 to-indigo-800 hover:from-indigo-700 hover:to-indigo-900
+                  rounded-2xl p-8 text-white transition-all duration-200
+                  transform hover:scale-105 hover:shadow-2xl cursor-pointer
+                  flex flex-col items-center text-center gap-4">
+            <div class="text-6xl"><i class="ph ph-list-checks"></i></div>
+            <h3 class="text-xl font-bold">Catálogo de conceptos de pago</h3>
+            <p class="text-sm opacity-90">
+                Conceptos de cobro y sus montos; cada cambio de monto queda en Auditoría
+            </p>
+        </a>
+
         <!-- Tarjeta: Cuentas del personal y soporte (solo admin) -->
         <a href="/sote"
            class="bg-gradient-to-br from-slate-600 to-slate-800 hover:from-slate-700 hover:to-slate-900
