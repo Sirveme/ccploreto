@@ -131,6 +131,21 @@
             </p>
         </a>
 
+        {% if es_admin %}
+        <!-- Tarjeta: Cuentas del personal y soporte (solo admin) -->
+        <a href="/sote"
+           class="bg-gradient-to-br from-slate-600 to-slate-800 hover:from-slate-700 hover:to-slate-900
+                  rounded-2xl p-8 text-white transition-all duration-200
+                  transform hover:scale-105 hover:shadow-2xl cursor-pointer
+                  flex flex-col items-center text-center gap-4">
+            <div class="text-6xl"><i class="ph ph-user-gear"></i></div>
+            <h3 class="text-xl font-bold">Cuentas del personal y soporte</h3>
+            <p class="text-sm opacity-90">
+                Crear, activar o desactivar cuentas del personal, restablecer claves y cerrar una caja colgada
+            </p>
+        </a>
+        {% endif %}
+
         <!-- Tarjeta 6: Pagos Externos / Regularización -->
         <a href="/admin/pagos-externos"
            class="relative bg-gradient-to-br from-teal-600 to-teal-800 hover:from-teal-700 hover:to-teal-900

@@ -58,6 +58,8 @@ async def admin_home_page(
         "user": user_ctx,
         "profiles": [],
         "pagos_ext_pendientes": pagos_ext_pendientes,
+        # Tarjeta «Cuentas del personal y soporte» (/sote): solo admin.
+        "es_admin": member.role == "admin",
     })
 
 

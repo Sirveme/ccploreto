@@ -2,7 +2,7 @@
 Router: SOTE (Soporte Técnico)
 ==============================
 Dashboard de mantenimiento e inspección del sistema.
-Solo accesible con role='sote'.
+Accesible con role='sote' o 'admin'.
 
 Rutas:
   GET  /sote                → Dashboard principal
@@ -52,8 +52,8 @@ async def require_sote(
     request: Request,
     current_member: Member = Depends(get_current_member)
 ):
-    if current_member is None or current_member.role != "sote":
-        raise HTTPException(status_code=403, detail="Acceso restringido a SOTE")
+    if current_member is None or current_member.role not in ("sote", "admin"):   # admin: cuentas del personal
+        raise HTTPException(status_code=403, detail="Acceso restringido a soporte y administración")
     return current_member
 
 
